@@ -130,6 +130,7 @@ std::optional<std::string> VR::on_initialize_d3d_thread() try {
 
     if (get_runtime()->is_openxr()) {
         m_openxr->resolution_scale = m_resolution_scale->value();
+        m_fov_limit_applied        = std::clamp(m_fov_limit->value(), 0.6f, 1.0f); // (fix214: as the resolution scale, from the start)
 
         if (auto e = initialize_openxr_swapchains()) {
             spdlog::error("[VR] {}", *e);
@@ -239,6 +240,15 @@ std::optional<std::string> VR::initialize_openvr_input() {
 std::optional<std::string> VR::initialize_openxr() {
     m_openxr = std::make_shared<runtimes::OpenXR>();
     m_openxr->resolution_scale = m_resolution_scale->value(); // (also when the runtime is set up again)
+    // (fix214) The framing's settings, before the first views are located (shape_views, frame_size).
+    m_square_pixels_applied  = m_square_pixels->value();
+    m_parallel_views_applied = m_parallel_views->value();
+    m_square_pixels_seen     = m_square_pixels->value();
+    m_parallel_views_seen    = m_parallel_views->value();
+    m_openxr->parallel_views = m_parallel_views_applied.load();
+    m_openxr->frame_square   = m_square_pixels_applied.load();
+    m_fov_limit_applied      = std::clamp(m_fov_limit->value(), 0.6f, 1.0f);
+    m_openxr->frame_fov_share = m_fov_limit_applied.load();
 
     spdlog::info("[VR] Initializing OpenXR");
 
@@ -1012,6 +1022,43 @@ void VR::on_begin_rendering(uint32_t frame_index) {
         }
     }
 
+    // (fix214, the review) Square pixels and parallel views, as the sharpness: a change taken once it has stayed 750 ms and no game menu is
+    // shown (either can reshape the picture, so resize the game's window).
+    if (runtime->is_openxr()) {
+        const int64_t now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto settle = [&](bool wanted, bool& seen, int64_t& since_ms, std::atomic<bool>& applied, const char* what) {
+            if (wanted != seen) {
+                seen     = wanted;
+                since_ms = now_ms;
+            }
+            if (wanted != applied.load() && now_ms - since_ms >= 750 && !ModSettings::g_internalSettings.showQuadDisplay) {
+                applied = wanted;
+                spdlog::info("[VR] (fix214) {} {} (applied)", what, wanted ? "on" : "off");
+            }
+        };
+        settle(m_square_pixels->value(), m_square_pixels_seen, m_square_pixels_since_ms, m_square_pixels_applied, "square pixels");
+        settle(m_parallel_views->value(), m_parallel_views_seen, m_parallel_views_since_ms, m_parallel_views_applied, "parallel views");
+    }
+
+    // (fix214) The field of view limit, as the sharpness: a change asked for is applied once it has stayed 750 ms and no game menu is shown
+    // (it resizes the game's window and the eye images, the same way, through the size the game is asked to draw at).
+    if (const float asked = m_fov_asked_value.load(); asked > 0.0f && runtime->is_openxr()) {
+        const int64_t now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now_ms - m_fov_asked_ms.load() >= 750 && !ModSettings::g_internalSettings.showQuadDisplay) {
+            float expected = asked;
+            if (m_fov_asked_value.compare_exchange_strong(expected, -1.0f)) {
+                const float value = std::clamp(asked, 0.6f, 1.0f);
+                if (std::abs(m_fov_limit_applied.load() - value) > 1e-4f) {
+                    m_fov_limit_applied = value;
+                    spdlog::info("[VR] (fix214) field of view limit {}: each edge of the view drawn {:.0f}% of the way out, the picture shrunk with it",
+                        value > 0.999f ? "off" : "on", value * 100.0f);
+                }
+            }
+        }
+    }
+
     if (m_wants_swapchain_rebuild && runtime->is_openxr()) {
         // A new resolution scale. Only the size the game is asked to render at changes here: the game window is resized to
         // it (CreationEngineRendererModule::SetWindowSize), and the headset images follow the game's backbuffer on the
@@ -1033,6 +1080,12 @@ void VR::update_hmd_state(uint32_t frame_index) {
 
     if (!runtime->loaded) {
         return;
+    }
+
+    // (fix214) The framing's switches for the views located below (OpenXR::shape_views).
+    if (runtime->is_openxr()) {
+        m_openxr->parallel_views    = m_parallel_views_applied.load();
+        m_openxr->simulate_cant_deg = std::clamp(m_simulate_cant_applied.load(), 0.0f, 20.0f);
     }
 
     // Pipelined pacing (fix136): no xrWaitFrame or xrBeginFrame here, the present thread opens the headset frames. This frame's poses
@@ -1100,6 +1153,10 @@ void VR::update_frustums() {
 
     std::unique_lock _{runtime->eyes_mtx};
 
+    // (fix214) The field of view limit: each edge's tangent this share of the way out (OpenXR; 1 = the whole view). The lens itself kept
+    // (lens_frustums: what the headset shows), the frustums drawn and submitted with it smaller, the headset black beyond.
+    const float fov_share = runtime->is_openxr() ? std::clamp(m_fov_limit_applied.load(), 0.6f, 1.0f) : 1.0f;
+
     for (auto i = 0; i < 2; ++i) {
         Vector4f f{};
 
@@ -1119,6 +1176,9 @@ void VR::update_frustums() {
         }
 
         runtime->lens_frustums[i] = f; // (the lens itself, fix139)
+        if (fov_share < 0.999f) {
+            f = Vector4f{f[0] * fov_share, f[1] * fov_share, f[2] * fov_share, f[3] * fov_share};
+        }
 
         // Symmetric projection (on by default; off in fix138 only): each eye drawn with a frustum centred on straight ahead that covers the
         // lens's whole (off-centre) field of view, and the runtime told that is what was drawn. OpenXR only, since there the submitted
@@ -1170,6 +1230,153 @@ void VR::update_frustums() {
     if (half_w > 0.0f && half_h > 0.0f) {
         runtime->diagonal_fov = glm::degrees(2.0f * atanf(sqrtf(half_w * half_w + half_h * half_h)));
     }
+
+    // (fix214) The picture's shape: mono's frustum (it covers both eyes', the widest drawn), its width over its height. Changed only when it
+    // moves by more than half a percent (the views' angles can wobble a little; each change of size resizes the game's window), so at
+    // start once, as the first views come, and when the view itself changes (the field of view limit, parallel views, a runtime's change).
+    if (runtime->is_openxr()) {
+        const auto& m = runtime->mono_frustum;
+        if (m[1] > m[0] && m[2] > m[3]) {
+            const float aspect = (m[1] - m[0]) / (m[2] - m[3]);
+            const float old    = m_openxr->frame_aspect.load();
+            // ((The review) The first shape at once, as the first views come: the window's first sizing. A later change waits while a game
+            // menu is shown, as a resolution change does.)
+            if (std::isfinite(aspect) && aspect > 0.2f && aspect < 5.0f &&
+                (old <= 0.0f || (std::abs(aspect / old - 1.0f) > 0.005f && !ModSettings::g_internalSettings.showQuadDisplay))) {
+                m_openxr->frame_aspect = aspect;
+            }
+        }
+        m_openxr->frame_square    = m_square_pixels_applied.load();
+        m_openxr->frame_fov_share = fov_share;
+    }
+
+    _.unlock();
+    log_framing();
+}
+
+// (fix214) The framing in the log, once at start and when any of it changes (a line or two, at most 30 a session): each eye's view as the
+// runtime gives it (its field of view in degrees, its turn from the head, its place), the recommended and largest sizes, the verdict
+// (parallel, or turned and made parallel by the mod), the frustums drawn, the picture's size and its pixels' shape.
+void VR::log_framing() {
+    auto runtime = get_runtime();
+    if (!runtime->is_openxr() || m_openxr == nullptr || m_framing_logs >= 30) {
+        return;
+    }
+    XrView raw[2]{};
+    XrView drawn[2]{};
+    float  turn_deg = 0.0f;
+    bool   parallel_made = false, have = false;
+    {
+        std::shared_lock _{m_openxr->pose_mtx};
+        have = m_openxr->runtime_views_valid && m_openxr->views.size() >= 2;
+        if (have) {
+            raw[0]        = m_openxr->runtime_views[0];
+            raw[1]        = m_openxr->runtime_views[1];
+            drawn[0]      = m_openxr->views[0];
+            drawn[1]      = m_openxr->views[1];
+            turn_deg      = m_openxr->views_turn_deg;
+            parallel_made = m_openxr->views_made_parallel;
+        }
+    }
+    if (!have || !(raw[0].fov.angleRight > raw[0].fov.angleLeft) || !(raw[1].fov.angleRight > raw[1].fov.angleLeft)) {
+        return;
+    }
+    Vector4f eye_f[2]{}, mono_f{};
+    {
+        std::shared_lock _{runtime->eyes_mtx};
+        eye_f[0] = runtime->eye_frustums[0];
+        eye_f[1] = runtime->eye_frustums[1];
+        mono_f   = runtime->mono_frustum;
+    }
+    const uint32_t w = m_openxr->get_width(), h = m_openxr->get_height();
+    const float    sim = m_openxr->simulate_cant_deg.load();
+    const float    share = m_fov_limit_applied.load();
+    // What changes the line: the angles to a tenth of a degree, the turn, the eyes' distance to a millimetre, the sizes and the switches.
+    const auto deci = [](float radians) { return (int64_t)std::lround(glm::degrees(radians) * 10.0f); };
+    uint64_t   sig  = 1469598103934665603ull;
+    const auto mix  = [&sig](int64_t v) {
+        sig ^= (uint64_t)v;
+        sig *= 1099511628211ull;
+    };
+    for (const auto& v : raw) {
+        mix(deci(v.fov.angleLeft));
+        mix(deci(v.fov.angleRight));
+        mix(deci(v.fov.angleUp));
+        mix(deci(v.fov.angleDown));
+    }
+    const float ipd = std::sqrt(std::pow(raw[1].pose.position.x - raw[0].pose.position.x, 2.0f) +
+                                std::pow(raw[1].pose.position.y - raw[0].pose.position.y, 2.0f) +
+                                std::pow(raw[1].pose.position.z - raw[0].pose.position.z, 2.0f));
+    mix((int64_t)std::lround(turn_deg * 10.0f));
+    mix((int64_t)std::lround(ipd * 1000.0f));
+    mix(w);
+    mix(h);
+    const bool square_on   = m_square_pixels_applied.load();
+    const bool parallel_on = m_parallel_views_applied.load();
+    mix(parallel_made ? 1 : 0);
+    mix(square_on ? 1 : 0);
+    mix((int64_t)std::lround(share * 100.0f));
+    mix((int64_t)std::lround(sim * 10.0f));
+    if (sig == m_framing_logged_sig) {
+        return;
+    }
+    // ((The review) At most one line every 2 s, the first at once: a value wobbling across a rounding step does not use up the 30 lines; a
+    // change held back is logged at the next chance, its line still differing.)
+    const int64_t now_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (m_framing_logs > 0 && now_ms - m_framing_logged_ms < 2000) {
+        return;
+    }
+    m_framing_logged_ms  = now_ms;
+    m_framing_logged_sig = sig;
+    ++m_framing_logs;
+    // Each eye's turn from the head: yaw (positive: to the left), pitch (up), roll.
+    const auto turns = [](const XrQuaternionf& o) {
+        const glm::quat q{o.w, o.x, o.y, o.z};
+        const glm::vec3 fwd = q * glm::vec3{0.0f, 0.0f, -1.0f};
+        const glm::vec3 up  = q * glm::vec3{0.0f, 1.0f, 0.0f};
+        const glm::vec3 rt  = q * glm::vec3{1.0f, 0.0f, 0.0f};
+        const float yaw   = glm::degrees(std::atan2(-fwd.x, -fwd.z));
+        const float pitch = glm::degrees(std::asin(std::clamp(fwd.y, -1.0f, 1.0f)));
+        const float roll  = glm::degrees(std::atan2(rt.y, up.y));
+        return std::format("{:+.2f}/{:+.2f}/{:+.2f}", yaw, pitch, roll);
+    };
+    const auto angles = [](const XrFovf& f) {
+        return std::format("{:+.1f}/{:+.1f}/{:+.1f}/{:+.1f}", glm::degrees(f.angleLeft), glm::degrees(f.angleRight), glm::degrees(f.angleUp),
+            glm::degrees(f.angleDown));
+    };
+    const auto tans = [](const Vector4f& f) { return std::format("{:.3f} {:.3f} {:.3f} {:.3f}", f[0], f[1], f[2], f[3]); };
+    const auto& cfg = m_openxr->view_configs.empty() ? XrViewConfigurationView{XR_TYPE_VIEW_CONFIGURATION_VIEW} : m_openxr->view_configs[0];
+    std::string verdict{};
+    if (turn_deg <= 0.05f) {
+        verdict = "parallel (the views face the head's way)";
+    } else if (parallel_made) {
+        verdict = std::format("turned {:.2f} deg from the head (canted): drawn parallel by the mod, each eye widened to {} | {}", turn_deg,
+            angles(drawn[0].fov), angles(drawn[1].fov));
+    } else {
+        verdict = std::format("turned {:.2f} deg from the head (canted): each eye drawn turned, as the runtime gives it ({})", turn_deg,
+            !parallel_on ? "parallel views off" : m_openxr->framing_self_check_failed ? "the self-check failed" : "not made parallel");
+    }
+    // The pixels' shape: the view one pixel covers across over what it covers down (1 = square).
+    const auto& m     = mono_f;
+    const float shape = w > 0 && h > 0 && m[2] > m[3] ? ((m[1] - m[0]) / (float)w) / ((m[2] - m[3]) / (float)h) : 0.0f;
+    const float cs    = m_openxr->view_configs.empty() ? 0.0f : m_openxr->clamped_scale(); // (clamped_scale reads view_configs[0])
+    const float rec_w = (float)cfg.recommendedImageRectWidth * cs;
+    const float rec_h = (float)cfg.recommendedImageRectHeight * cs;
+    const float rec_shape = rec_w > 0.0f && rec_h > 0.0f && m[2] > m[3] ? ((m[1] - m[0]) / rec_w) / ((m[2] - m[3]) / rec_h) : 0.0f;
+    spdlog::info("[Headset] (fix214) framing{}: the runtime's views (deg, left/right/up/down) left {} right {}; turned from the head "
+                 "(yaw/pitch/roll) left {} right {}; the eyes {:.1f} mm apart (left at {:+.1f} mm, right at {:+.1f} mm across); recommended "
+                 "{}x{} (largest {}x{}), at the resolution scale {:.2f}; verdict: {}",
+        sim > 0.01f ? std::format(" (TEST: the views turned {:.1f} deg outward)", sim) : std::string{}, angles(raw[0].fov), angles(raw[1].fov),
+        turns(raw[0].pose.orientation), turns(raw[1].pose.orientation), ipd * 1000.0f, raw[0].pose.position.x * 1000.0f,
+        raw[1].pose.position.x * 1000.0f, cfg.recommendedImageRectWidth, cfg.recommendedImageRectHeight, cfg.maxImageRectWidth,
+        cfg.maxImageRectHeight, m_openxr->resolution_scale, verdict);
+    spdlog::info("[Headset] (fix214) framing: drawn (tan l r t b) left {} right {} mono {} ({}); field of view limit {}; each eye's picture "
+                 "{}x{} ({}), its pixels' shape across/down {:.2f} (the recommended shape's would be {:.2f})",
+        tans(eye_f[0]), tans(eye_f[1]), tans(mono_f), m_symmetric_projection->value() ? "centred" : "the shared lens",
+        share > 0.999f ? std::string{"off"} : std::format("{:.0f}% of each edge", share * 100.0f), w, h,
+        square_on ? "square pixels on: shaped like the drawn frustum, as many pixels as recommended" : "square pixels off: the recommended shape",
+        shape, rec_shape);
 }
 
 void VR::on_present() {
@@ -2045,6 +2252,18 @@ void VR::apply_resolution_scale() {
     m_res_asked_value = value; // (after its time: on_begin_rendering reads the value, then the time)
 }
 
+// (fix214) The field of view limit, noted as the sharpness is (any thread), applied by on_begin_rendering.
+void VR::apply_fov_limit() {
+    const float value = m_fov_limit->value();
+    if (!std::isfinite(value) || value <= 0.0f) {
+        return;
+    }
+    if (m_fov_asked_value.load() != value) {
+        m_fov_asked_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    m_fov_asked_value = value;
+}
+
 // (fix196) The Main tab: the eye mode and the sharpness (part 1), left-handed (part 4).
 void VR::on_draw_main_ui(int part) {
     // (fix198) With the game's Settings > VR tab working, the eye mode, the sharpness and left-handed are there (the same settings); here
@@ -2184,6 +2403,43 @@ void VR::on_draw_advanced_ui(int part) {
         menu_ui::hint("\"Recenter now\" (in the game's Settings > VR; on this menu's Main tab when that tab is not there) recentres as most "
                       "players need; these set the headset's own origin parts.");
     }
+    // (fix214) The view's framing on every headset.
+    if (part == 1 && menu_ui::group("The view's framing (headset shape)")) {
+        if (m_square_pixels->draw("Square pixels")) {
+            spdlog::info("[VR] (fix214) square pixels {}", m_square_pixels->value() ? "on: each eye's picture shaped like its view" : "off: the runtime's recommended shape");
+            g_framework->request_save_config();
+        }
+        menu_ui::hint("On (the default): each eye's picture takes the shape of the view the game draws, with as many pixels as the headset "
+                      "recommends (the same fps), so the HUD is not stretched and the picture is as sharp across as up and down. Off: the "
+                      "headset's recommended shape. Changing it resizes the game's window (a moment after; with a game menu shown, as it "
+                      "closes).");
+        if (m_parallel_views->draw("Parallel views (canted headsets)")) {
+            spdlog::info("[VR] (fix214) parallel views {}", m_parallel_views->value() ? "on" : "off");
+            g_framework->request_save_config();
+        }
+        menu_ui::hint("On (the default): if the headset's eyes are turned outward (older Pimax 5K, 8K and 8KX with Parallel Projections off, "
+                      "StarVR, a fraction of a degree on Windows Mixed Reality), both eyes are drawn facing straight ahead, each a little wider, "
+                      "and everything lines up in every eye mode. On such headsets: the same fps, a little less sharp (the same pixels over "
+                      "a wider view; raise the sharpness to make up for it). Headsets whose eyes face straight ahead (Quest, Index, Steam "
+                      "Frame, PSVR2, Pimax Crystal and Dream Air...) are not changed. Applied a moment after (with a game menu shown, as it "
+                      "closes).");
+        float limit = m_fov_limit->value();
+        ImGui::PushID("fov_limit");
+        if (ImGui::SliderFloat("Field of view limit", &limit, 0.6f, 1.0f, limit > 0.999f ? "Off (the whole view)" : "%.2f")) {
+            m_fov_limit->value() = std::clamp(limit, 0.6f, 1.0f);
+            g_framework->request_save_config();
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            apply_fov_limit();
+        }
+        ImGui::PopID();
+        menu_ui::hint(std::format("Off (1.00, the default): the headset's whole view. Lower: each edge of the view drawn that share of the way "
+                                  "out, black beyond, and each eye's picture smaller with it at the same sharpness: more fps (0.80 draws about "
+                                  "64% of the pixels). Applied a moment after you let go (with a game menu shown, as it closes). Also in the "
+                                  "game's Settings > VR. Each eye is drawn at {} x {} now.",
+            get_runtime()->get_width(), get_runtime()->get_height())
+                          .c_str());
+    }
     if (part == 2 && menu_ui::group("Controllers (headset side)")) {
         m_motion_controls_inactivity_timer->draw("Motion controls idle time (s)");
         menu_ui::hint("How long after the controllers were last used they still count as in use (after that a gamepad or the keyboard and mouse work as on a flat screen).");
@@ -2281,6 +2537,22 @@ void VR::on_draw_debug_ui() {
         m_eye_separation_scale->draw("Eye Separation Scale");
         ImGui::TextDisabled("0 = no stereo depth. If things still look doubled at 0, it is a\n"
                             "temporal effect (DLSS / FSR / TAA history), not the eye offset.");
+        // (fix214) A test of canted headsets on any headset: not saved (0 at every start).
+        m_simulate_cant->draw("Simulate canted views (degrees)");
+        // (Taken once the slider is let go: each new value reshapes the views and so resizes the game's window.)
+        if (!ImGui::IsItemActive() && std::abs(m_simulate_cant_applied.load() - m_simulate_cant->value()) > 1e-3f) {
+            m_simulate_cant_applied = m_simulate_cant->value();
+            static int told = 0;
+            if (told++ < 20) {
+                spdlog::info("[QuickTest] (fix214) simulate canted views -> {:.1f} deg (each eye's view turned outward, as a canted headset reports "
+                             "it; parallel views {})",
+                    m_simulate_cant->value(), m_parallel_views->value() ? "on: it should line up as at 0, a little blurrier (the view drawn taller)"
+                                                                        : "off: the old drawing of turned views");
+            }
+        }
+        ImGui::TextDisabled("A test, not saved: each eye's view turned outward by this, as an older Pimax (10) reports it.\n"
+                            "With \"Parallel views\" on (Advanced) everything must line up as at 0 (a little blurrier: the view is\n"
+                            "drawn taller at its corners, and the game's window is resized); off, as such headsets saw it.");
 
         if (ImGui::Button("Log Eye Timing (40 frames)")) {
             spdlog::info("[VR-TRACE] start (swap eyes {}, separation {:.2f})", m_swap_eyes->value(), m_eye_separation_scale->value());
@@ -2330,6 +2602,16 @@ void VR::on_config_load(const utility::Config& cfg, bool set_defaults) {
     if (get_runtime()->is_openxr() && get_runtime()->loaded && m_init_finished &&
         m_openxr->resolution_scale != m_resolution_scale->value()) {
         m_wants_swapchain_rebuild = true;
+    }
+    // (fix214) The field of view limit as loaded: before the runtime is up, from the start; after, as a menu's change.
+    if (!m_init_finished) {
+        m_fov_limit_applied      = std::clamp(m_fov_limit->value(), 0.6f, 1.0f);
+        m_square_pixels_applied  = m_square_pixels->value(); // (the switches too: as loaded, from the start)
+        m_parallel_views_applied = m_parallel_views->value();
+        m_square_pixels_seen     = m_square_pixels->value();
+        m_parallel_views_seen    = m_parallel_views->value();
+    } else if (std::abs(m_fov_limit_applied.load() - m_fov_limit->value()) > 1e-4f) {
+        apply_fov_limit();
     }
 }
 

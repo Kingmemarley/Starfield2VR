@@ -33,6 +33,168 @@ bool FirstTimes(std::atomic<int>& told, const char* what) {
     }
     return n < 20;
 }
+
+// (fix214) A view turned from the head (turn: its orientation in the head's frame), its field of view as the head sees it: the four
+// corners of its frustum turned into the head's frame and taken on the head's own picture plane, the frustum that covers them (the edges
+// between corners are straight lines on that plane too, so the corners are the extremes). False if a corner is 90 degrees or more off the
+// head's way (no flat picture can hold it).
+bool WidenToHead(const XrFovf& fov, const glm::quat& turn, XrFovf& out) {
+    const float xs[2]{std::tan(fov.angleLeft), std::tan(fov.angleRight)};
+    const float ys[2]{std::tan(fov.angleDown), std::tan(fov.angleUp)};
+    float lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
+    for (const float x : xs) {
+        for (const float y : ys) {
+            const glm::vec3 v = turn * glm::vec3{x, y, -1.0f};
+            if (!(-v.z > 1e-3f) || !std::isfinite(v.x) || !std::isfinite(v.y)) {
+                return false;
+            }
+            const float tx = v.x / -v.z, ty = v.y / -v.z;
+            lo_x = std::min(lo_x, tx);
+            hi_x = std::max(hi_x, tx);
+            lo_y = std::min(lo_y, ty);
+            hi_y = std::max(hi_y, ty);
+        }
+    }
+    if (!(hi_x > lo_x) || !(hi_y > lo_y)) {
+        return false;
+    }
+    out.angleLeft  = std::atan(lo_x);
+    out.angleRight = std::atan(hi_x);
+    out.angleDown  = std::atan(lo_y);
+    out.angleUp    = std::atan(hi_y);
+    return true;
+}
+
+// (fix214) A turn's size in degrees (q and -q are one turn; from the axis part and w together, exact for small turns too).
+float TurnDegrees(const XrQuaternionf& q) {
+    const float axis = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+    return glm::degrees(2.0f * std::atan2(axis, std::abs(q.w)));
+}
+}
+
+// (fix214) The located views made as the mod draws them (update_poses, under pose_mtx): first the test's turn (simulate_cant_deg: each
+// view turned outward by it, its field of view shifted the other way, so the same part of the world is seen, as a canted headset reports
+// its views); then, if a view is turned from the head by more than a twentieth of a degree and parallel views are on, each view faces the
+// head's way from its own place, its field of view widened to cover its lens (WidenToHead). The view space's (views) and the room's
+// (stage_views) are changed alike, so the eyes' matrices, the lenses, mono's frustum and the poses submitted with each picture all follow.
+void OpenXR::shape_views() {
+    constexpr float kPi = 3.14159265f;
+    // The start-up self-check, once: Pimax 8KX's left eye (10 degrees outward, -60.14/+51.47 by +-51.78 in its own frame) as the head sees
+    // it should be about -70.1/+41.5 by +-61.7 (risa2000's hmdgdb, its parallel-projection numbers widened at the corners).
+    if (!this->framing_self_checked) {
+        this->framing_self_checked = true;
+        XrFovf sample{};
+        sample.angleLeft  = glm::radians(-60.14f);
+        sample.angleRight = glm::radians(51.47f);
+        sample.angleUp    = glm::radians(51.78f);
+        sample.angleDown  = glm::radians(-51.78f);
+        XrFovf wide{};
+        const bool  ok   = WidenToHead(sample, glm::angleAxis(glm::radians(10.0f), glm::vec3{0.0f, 1.0f, 0.0f}), wide);
+        const float l    = glm::degrees(wide.angleLeft), r = glm::degrees(wide.angleRight), u = glm::degrees(wide.angleUp),
+                    d    = glm::degrees(wide.angleDown);
+        const bool  good = ok && std::abs(l + 70.14f) < 0.3f && std::abs(r - 41.47f) < 0.3f && std::abs(u - 61.7f) < 0.5f && std::abs(d + 61.7f) < 0.5f;
+        spdlog::info("[Headset] (fix214) parallel views' self-check: a Pimax 8KX left eye (turned 10 deg out, -60.14/+51.47 by +-51.78) as the "
+                     "head sees it: {:.2f}/{:+.2f}, up {:.2f}, down {:.2f} (expected about -70.1/+41.5 by +-61.7): {}",
+            l, r, u, d, good ? "right" : "NOT RIGHT: views are not made parallel this session");
+        this->framing_self_check_failed = !good;
+    }
+    if (this->views.size() < 2 || this->stage_views.size() < 2) {
+        return;
+    }
+    // The test's turn (left eye to the left, the right eye to the right), at most 30 degrees.
+    const float sim = std::clamp(this->simulate_cant_deg.load(), 0.0f, 30.0f);
+    if (sim > 0.01f) {
+        for (size_t i = 0; i < 2; ++i) {
+            const float     s = glm::radians(i == 0 ? sim : -sim);
+            const glm::quat t = glm::angleAxis(s, glm::vec3{0.0f, 1.0f, 0.0f});
+            for (auto* list : {&this->views, &this->stage_views}) {
+                auto&           v = (*list)[i];
+                const glm::quat q{v.pose.orientation.w, v.pose.orientation.x, v.pose.orientation.y, v.pose.orientation.z};
+                const glm::quat n = glm::normalize(q * t);
+                v.pose.orientation = XrQuaternionf{n.x, n.y, n.z, n.w};
+                // (Turned left by s, what was at an angle a across is now at a + s: the left and right edges planes hold the up axis, so
+                // they move exactly so; the top and bottom kept.)
+                v.fov.angleLeft  = std::clamp(v.fov.angleLeft + s, -0.49f * kPi, 0.49f * kPi);
+                v.fov.angleRight = std::clamp(v.fov.angleRight + s, -0.49f * kPi, 0.49f * kPi);
+            }
+        }
+    }
+    const bool view_turn_known = (this->view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
+    const bool room_turn_known = (this->stage_view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
+    // As the runtime gave them (and the test turned them): for the log. Their turn measured only when known (else the last one kept).
+    this->runtime_views[0]    = this->views[0];
+    this->runtime_views[1]    = this->views[1];
+    this->runtime_views_valid = true;
+    if (view_turn_known) {
+        this->views_turn_deg = std::max(TurnDegrees(this->views[0].pose.orientation), TurnDegrees(this->views[1].pose.orientation));
+    }
+    this->views_made_parallel = false;
+    if (!this->parallel_views.load() || this->framing_self_check_failed || !(this->views_turn_deg > 0.05f)) {
+        return;
+    }
+    // The head's turn in the room from the left eye's two locations (in the room, and from the head): the view space's own, without a
+    // separate locate. (turn: the left eye's turn from the head.)
+    const auto head_from = [this](const XrQuaternionf& turn, XrQuaternionf& out) {
+        const auto&     so = this->stage_views[0].pose.orientation;
+        const glm::quat q  = glm::normalize(glm::quat{so.w, so.x, so.y, so.z} * glm::inverse(glm::normalize(glm::quat{turn.w, turn.x, turn.y, turn.z})));
+        if (!std::isfinite(q.w) || !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z)) {
+            return false;
+        }
+        out = XrQuaternionf{q.x, q.y, q.z, q.w};
+        return true;
+    };
+    // Both eyes alike: one eye made parallel and not the other would make full stereo's pair wrong.
+    const auto make_parallel = [this](const XrFovf (&wide)[2], const XrQuaternionf* head) {
+        for (size_t i = 0; i < 2; ++i) {
+            this->views[i].pose.orientation = XrQuaternionf{0.0f, 0.0f, 0.0f, 1.0f};
+            this->views[i].fov              = wide[i];
+            this->stage_views[i].fov        = wide[i];
+            if (head != nullptr) {
+                this->stage_views[i].pose.orientation = *head;
+            }
+        }
+        this->views_made_parallel = true;
+    };
+    // (The review) A frame whose views cannot be made parallel now (their turn not known, or too wide to widen) is drawn with the last ones
+    // made parallel, and their turn then: never turned in one frame and parallel in the next.
+    const auto as_last_time = [&]() {
+        if (!this->have_last_wide) {
+            return;
+        }
+        const XrFovf  wide[2]{this->last_wide[0], this->last_wide[1]};
+        XrQuaternionf head{};
+        const bool    have_head = room_turn_known && head_from(view_turn_known ? this->views[0].pose.orientation : this->last_turn[0], head);
+        make_parallel(wide, have_head ? &head : nullptr);
+    };
+    if (!view_turn_known || !room_turn_known) {
+        as_last_time();
+        return;
+    }
+    XrFovf wide[2]{};
+    for (size_t i = 0; i < 2; ++i) {
+        const auto&     o = this->views[i].pose.orientation;
+        const glm::quat turn{o.w, o.x, o.y, o.z};
+        if (!WidenToHead(this->views[i].fov, glm::normalize(turn), wide[i])) {
+            if (this->views_parallel_refused++ < 5) {
+                spdlog::warn("[Headset] (fix214) the {} eye's view could not be made parallel (a corner of its view 90 degrees or more off the head's "
+                             "way): {}",
+                    i == 0 ? "left" : "right", this->have_last_wide ? "the last views made parallel are used this frame" : "drawn as the runtime gives it this frame");
+            }
+            as_last_time();
+            return;
+        }
+    }
+    XrQuaternionf head{};
+    if (!head_from(this->views[0].pose.orientation, head)) {
+        as_last_time();
+        return;
+    }
+    this->last_wide[0]   = wide[0];
+    this->last_wide[1]   = wide[1];
+    this->last_turn[0]   = this->views[0].pose.orientation;
+    this->last_turn[1]   = this->views[1].pose.orientation;
+    this->have_last_wide = true;
+    make_parallel(wide, &head);
 }
 
 VRRuntime::Error OpenXR::synchronize_frame() {
@@ -246,10 +408,26 @@ VRRuntime::Error OpenXR::update_poses() {
     view_locate_info.displayTime = display_time;
     view_locate_info.space = this->view_space;
 
+    // (fix214, the review) The views as last made (shape_views), put back if a locate fails: a list left as the runtime wrote it (turned,
+    // or half written) would be drawn this frame against the other's.
+    std::array<XrView, 2> views_before{}, stage_views_before{};
+    const bool have_before = this->views.size() == 2 && this->stage_views.size() == 2;
+    if (have_before) {
+        std::copy(this->views.begin(), this->views.end(), views_before.begin());
+        std::copy(this->stage_views.begin(), this->stage_views.end(), stage_views_before.begin());
+    }
+    const auto put_back = [&]() {
+        if (have_before) {
+            std::copy(views_before.begin(), views_before.end(), this->views.begin());
+            std::copy(stage_views_before.begin(), stage_views_before.end(), this->stage_views.begin());
+        }
+    };
+
     auto result = xrLocateViews(this->session, &view_locate_info, &this->view_state, (uint32_t)this->views.size(), &view_count, this->views.data());
 
     if (result != XR_SUCCESS) {
         spdlog::error("[VR] xrLocateViews for view space failed: {}", this->get_result_string(result));
+        put_back();
         return (VRRuntime::Error)result;
     }
 
@@ -262,8 +440,13 @@ VRRuntime::Error OpenXR::update_poses() {
 
     if (result != XR_SUCCESS) {
         spdlog::error("[VR] xrLocateViews for stage space failed: {}", this->get_result_string(result));
+        put_back();
         return (VRRuntime::Error)result;
     }
+
+    // (fix214) The views as the mod draws them: the test's turn, and turned views made parallel (shape_views). Right after both locates,
+    // so the two lists never differ in kind.
+    this->shape_views();
 
     result = xrLocateSpace(this->view_space, this->stage_space, display_time, &this->view_space_location);
 
@@ -384,19 +567,66 @@ VRRuntime::Error OpenXR::update_render_target_size() {
 }
 
 uint32_t OpenXR::get_width() const {
-    if (this->view_configs.empty()) {
-        return 0;
-    }
-
-    return (uint32_t)((float)this->view_configs[0].recommendedImageRectWidth * this->clamped_scale());
+    uint32_t w = 0, h = 0;
+    this->frame_size(w, h);
+    return w;
 }
 
 uint32_t OpenXR::get_height() const {
-    if (this->view_configs.empty()) {
-        return 0;
-    }
+    uint32_t w = 0, h = 0;
+    this->frame_size(w, h);
+    return h;
+}
 
-    return (uint32_t)((float)this->view_configs[0].recommendedImageRectHeight * this->clamped_scale());
+// (fix214) Each eye's picture size (the game's window is made this size, the eye images follow it): the runtime's recommended size at the
+// resolution scale, as before, unless the drawn frustum's shape is known and square pixels are wanted (the same number of pixels in the
+// frustum's shape), or the field of view limit keeps less of the view (the picture shrunk with it, the sharpness kept). No bigger than the
+// runtime's largest; an even number of pixels each way when reshaped.
+void OpenXR::frame_size(uint32_t& width, uint32_t& height) const {
+    width = height = 0;
+    if (this->view_configs.empty()) {
+        return;
+    }
+    const auto&   view  = this->view_configs[0];
+    const float   scale = this->clamped_scale();
+    const float   share = std::clamp(this->frame_fov_share.load(), 0.3f, 1.0f);
+    const float   aspect = this->frame_aspect.load();
+    const bool    square = this->frame_square.load() && aspect > 0.2f && aspect < 5.0f;
+    if (!square && share > 0.999f) {
+        // (The size as it always was.)
+        width  = (uint32_t)((float)view.recommendedImageRectWidth * scale);
+        height = (uint32_t)((float)view.recommendedImageRectHeight * scale);
+        return;
+    }
+    double w = (double)view.recommendedImageRectWidth * scale;
+    double h = (double)view.recommendedImageRectHeight * scale;
+    if (square) {
+        const double pixels = w * h * share * share;
+        w = std::sqrt(pixels * aspect);
+        h = pixels / w;
+    } else {
+        w *= share;
+        h *= share;
+    }
+    if (view.maxImageRectWidth > 0 && w > view.maxImageRectWidth) {
+        const double k = view.maxImageRectWidth / w;
+        w *= k;
+        h *= k;
+    }
+    if (view.maxImageRectHeight > 0 && h > view.maxImageRectHeight) {
+        const double k = view.maxImageRectHeight / h;
+        w *= k;
+        h *= k;
+    }
+    const auto even = [](double v, uint32_t most) {
+        uint32_t n = (uint32_t)std::max<long long>(64, 2 * std::llround(v * 0.5));
+        if (most > 0 && n > most) {
+            n = most & ~1u;
+        }
+        return n;
+    };
+    width  = even(w, view.maxImageRectWidth);
+    height = even(h, view.maxImageRectHeight);
 }
 
 // The resolution scale, lowered if needed so the eye image is no bigger than the runtime's largest (the game window, and so the

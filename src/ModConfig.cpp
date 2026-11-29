@@ -114,7 +114,8 @@ namespace {
         Clock::time_point send_until[2]{};               // a short tap, or a press's tail, still sent after the button went up
         bool              tap_tail[2]{ false, false };   // (the review) send_until is a short tap's (a new press ends it), not a long press's tail
         bool              was[2]{ false, false };
-        bool              active{ false };               // the two held together: the shift
+        bool              active{ false };               // the shift is held: the chord, or (fix215) a button set to Shift
+        bool              chord{ false };                // the two held together (the chord)
         bool              a_was{ false }, b_was{ false };
         bool              a_taken{ false }, b_taken{ false }; // Touch A pressed during the shift: Start; B down during it: nothing; until let go
         // (fix208) The triggers while the shift is held: the left one LB (a tap), the right one RB (held). Each is kept from everything else
@@ -124,7 +125,7 @@ namespace {
         bool              trig_withheld[2]{ false, false };
         Clock::time_point trig_up_since[2]{};          // (the review) since when the trigger is let go by the game's action and under 0.4
         Clock::time_point lb_until{};
-        bool              rb_on{ false };
+        bool              rb_by[2]{ false, false };      // (fix215, the review) RB held by this trigger (each its own: one let go does not end the other's)
         int               trig_logs{ 0 };
         bool              a_swallow{ false }, b_swallow{ false }; // (the review) A / B down while the mod's menu was drawn: nothing until let go
         Clock::time_point start_until{};
@@ -134,6 +135,7 @@ namespace {
         Clock::time_point dpad_until{};
         int               logs{ 0 };
         int               dpad_logs{ 0 };                // (the review: their own cap, so the shift's own lines are not used up)
+        int               button_logs{ 0 };              // (fix215) the Shift button's on and off lines
     };
     Shift g_shift{};
     // (fix208) The right stick's jump and crouch (below): reset while the mod's menu is drawn (the review: a push held as it opened sent no Y on
@@ -151,9 +153,14 @@ namespace {
     // climbing, or its RB taken away once (its place ended, or the report lost it): a fresh press of RB later would ready a second grenade.
     struct FaceShoulders {
         bool                                  b_was{ false }, b_rb{ false }, b_cut{ false }, b_sent{ false };
-        bool                                  b_power{ false };      // (fix211) this B press is the power's (the setting "B in play: Power")
-        uint32_t                              serial{ 0 };          // (fix212) B's presses counted (HandActions answers each)
-        uint32_t                              power_asked{ 0 };     // (fix212) the last press asked of HandActions as your power
+        uint32_t                              serial{ 0 };          // (fix212) grenade presses counted (HandActions answers each)
+        // (fix215) The power's press (a button set to Power): held, done (cut), and the presses asked of HandActions counted.
+        bool                                  p_was{ false }, p_on{ false }, p_cut{ false };
+        uint32_t                              power_serial{ 0 };
+        // (fix215) Crouch's tap of B.
+        bool                                  crouch_was{ false };
+        bool                                  shift_cut{ false };   // (the review) the grenade's button taken by the shift: dropped, told until the shift lets it go
+        std::chrono::steady_clock::time_point crouch_until{};
         bool                                  y_was{ false }, y_lb{ false };
         std::chrono::steady_clock::time_point lb_until{};
         int                                   logs{ 0 };
@@ -297,6 +304,160 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // the other stick joins it (before, a click was held back 100 ms for that, and one down together with the other's went nowhere).
     bool send_stick_click[2]{ is_left_joystick_click_down, is_right_joystick_click_down }; // left, right
 
+    // (fix215) The buttons in play (Settings > VR, "Buttons in play"): A, B, X, Y (as printed: Swap Controller Inputs does not move them) and
+    // the two triggers (the game's hands: the right one is your gun hand's) each have one action in play: Use, Grenade, Power, Reload, Hand
+    // scanner, Jump, Crouch, Fire, Shift or Nothing (GameFlow::PlayAction). In play means where fix209's B grenade and Y scanner were: first
+    // person on foot, the face buttons as printed, not in a menu, a conversation, build mode, the favorites, a seat or the pilot's seat, on a
+    // ladder or the flat screen, nor while the game holds you still; with the hand scanner up only a button set to the hand scanner works
+    // (its LB closes it) and (fix219) a button set to Shift (the shift works there too), the others keep their letters' jobs (B its back).
+    // Everywhere else every button keeps its own job, as before. With Level view off (the right stick does not jump or crouch then) Y jumps
+    // and B crouches when no button is set to Jump or Crouch. A trigger keeps its own jobs where they apply (the left one: the left hand's
+    // weapon chosen, the flashlight at your temple, the left grip's favorites wheel and D-pad, guiding a thrown weapon, a weapon you hold;
+    // the right one: the scanner at your temple, a weapon you hold, guiding a thrown weapon, climbing): such a pull is its job's until let
+    // go, any other its binding's. The right trigger set to Fire and the left one set to Nothing are as before (no binding in between).
+    const auto& bind_set    = GameFlow::gStore.internalSettings;
+    const bool  bind_scanner = GameFlow::isScannerOpen();
+    const bool  bind_place   = bind_set.faceButtonsAsPrinted && GameFlow::isInFirstPerson() && !GameFlow::isShowingMenu() && !GameFlow::isInDialogue() &&
+                            !GameFlow::isWorkshopShown() && !GameFlow::isFavoritesShown() && !FavoritesWheel::IsOpen() && !GameFlow::isPilotingShip() &&
+                            !LeftWeapon::PlayerSeated() && !GameFlow::isOnLadder() && !LadderClimb::HeadWanted() && !GameFlow::isImmovable() &&
+                            !GameFlow::isControlledByAI() && !ModSettings::showFlatScreenDisplay() && !g_framework->is_drawing_ui();
+    int bind[GameFlow::kBtnCount]{};
+    {
+        bool any_jump = false, any_crouch = false;
+        for (int i = 0; i < GameFlow::kBtnCount; ++i) {
+            bind[i]    = std::clamp(bind_set.buttonBind[i], 0, static_cast<int>(GameFlow::kActCount) - 1);
+            any_jump   = any_jump || bind[i] == GameFlow::kActJump;
+            any_crouch = any_crouch || bind[i] == GameFlow::kActCrouch;
+        }
+        if (!bind_set.levelView) {
+            static bool told = false;
+            if ((!any_jump || !any_crouch) && !told) {
+                told = true;
+                spdlog::info("[Buttons] (fix215) Level view off: {}{}{} (no button set to them; the right stick does not jump or crouch then)",
+                    !any_jump ? "Y jumps" : "", !any_jump && !any_crouch ? " and " : "", !any_crouch ? "B crouches" : "");
+            }
+            if (!any_jump) {
+                bind[GameFlow::kBtnY] = GameFlow::kActJump;
+            }
+            if (!any_crouch) {
+                bind[GameFlow::kBtnB] = GameFlow::kActCrouch;
+            }
+        }
+    }
+    // An action applies now (in play; with the scanner up only the hand scanner's, and (fix219) the shift: a button set to Shift is the
+    // shift in the scanner too, so its LB, RB, D-pad and Start work there; the scanner's other buttons keep their jobs, B its back).
+    const auto applies = [&](int action) {
+        return bind_place && (!bind_scanner || action == GameFlow::kActScanner || action == GameFlow::kActShift);
+    };
+    // A button's binding applies now.
+    const auto bound = [&](int button) { return applies(bind[button]); };
+    // The triggers' presses (the game's hands: [0] left, [1] right): each judged as it goes down, its binding's if it is free of its own jobs
+    // then (and the binding is not the trigger's own: Fire for the right, Nothing for the left), until let go.
+    struct TriggerBind {
+        bool was[2]{ false, false };
+        bool mine[2]{ false, false };  // this press is the binding's (judged as it went down), until let go
+        bool cut[2]{ false, false };   // (the review) ...and its place ended meanwhile: nothing more from it until let go
+        int  act[2]{ -1, -1 };         // (the review) the action it began with (a binding changed mid-press is not followed)
+        bool pull_down[2]{ false, false }; // (the review) a trigger set to Shift: down past 0.6 of its pull, up below 0.4
+        std::chrono::steady_clock::time_point action_at[2]{}; // (the review) when the game's trigger action was last on
+        int  logs{ 0 };
+    };
+    static TriggerBind tb{};
+    bool trig_in[2]{ false, false }; // a trigger held for its binding now (in its place)
+    // (The review) The left trigger cannot be the shift while the left hand's weapon has it (dual wielding with one chosen).
+    const bool lt_owned = bind_set.dualWield && LeftWeapon::FormId() != 0;
+    {
+        const bool left_pointing_now  = (pointer_triggers & (wants_swap ? 2 : 1)) != 0;
+        const bool right_pointing_now = (pointer_triggers & (wants_swap ? 1 : 2)) != 0;
+        for (int g = 0; g < 2; ++g) {
+            const bool left   = g == 0;
+            const int  action = bind[left ? GameFlow::kBtnLeftTrigger : GameFlow::kBtnRightTrigger];
+            // (The review) A trigger set to Shift by its pull (0.6 down, 0.4 up), as the shift's own triggers are; else the game's action.
+            const bool phys_left = left != wants_swap; // (the controller in your left hand)
+            const float pull     = get_trigger_raw(phys_left);
+            const bool pull_was  = tb.pull_down[g];
+            tb.pull_down[g]      = tb.pull_down[g] ? pull > 0.4f : pull > 0.6f;
+            if (tb.pull_down[g] && !pull_was) {
+                tb.action_at[g] = now; // (the half second counted from the pull too)
+            }
+            // (The review) Or up once the game's trigger action has been off for half a second (a trigger that rests a little pulled, as
+            // the shift's let-go counts it).
+            const bool trigger_action = is_action_active(m_action_trigger, left ? left_joystick : right_joystick);
+            if (trigger_action) {
+                tb.action_at[g] = now;
+            } else if (tb.pull_down[g] && now - tb.action_at[g] >= std::chrono::milliseconds(500)) {
+                tb.pull_down[g] = false;
+            }
+            const bool down      = (tb.mine[g] ? tb.act[g] : action) == GameFlow::kActShift
+                                       ? tb.pull_down[g]
+                                       : is_action_active(m_action_trigger, left ? left_joystick : right_joystick);
+            if (down && !tb.was[g]) {
+                const bool own = left ? action == GameFlow::kActNothing : action == GameFlow::kActFire;
+                // (The review) Nor a pull begun while the shift is held: it is the shift's (LB or RB).
+                const bool free_now =
+                    !g_shift.active &&
+                    (left ? !left_pointing_now && !is_action_active(m_action_grip, left_joystick) && !TempleGestures::HoldsTrigger(true) &&
+                                !lt_owned && !MeleeThrow::Away(true) && !HandGrab::HoldingWith(true)
+                          : !right_pointing_now && !HandGrab::SuppressRightTrigger() && !MeleeThrow::BlocksRightTrigger() &&
+                                !TempleGestures::HoldsTrigger(false) && !Climbing::Active() &&
+                                !(bind_set.alternativeJoyLayout && is_action_active(m_action_grip, left_joystick))); // (the alternative layout's RB)
+                tb.mine[g] = !own && bound(left ? GameFlow::kBtnLeftTrigger : GameFlow::kBtnRightTrigger) && free_now;
+                tb.cut[g]  = false;
+                tb.act[g]  = tb.mine[g] ? action : -1;
+                if (tb.logs < 20 && !own && bound(left ? GameFlow::kBtnLeftTrigger : GameFlow::kBtnRightTrigger)) {
+                    ++tb.logs;
+                    spdlog::info("[Buttons] (fix215) the {} trigger in play: {}", left ? "left" : "right",
+                        tb.mine[g] ? "its binding's" : "its own job's (a weapon, a temple, the grip's combo, the shift...)");
+                }
+            }
+            if (!down) {
+                tb.mine[g] = false;
+                tb.cut[g]  = false;
+                tb.act[g]  = -1;
+            }
+            // (The review) Its place ended while held (a menu, a seat, the scanner...): this press gives nothing more, not even as it comes back.
+            if (tb.mine[g] && !applies(tb.act[g])) {
+                tb.cut[g] = true;
+            }
+            tb.was[g]  = down;
+            trig_in[g] = tb.mine[g] && !tb.cut[g] && down;
+        }
+    }
+    // The shift from a button set to Shift (held), in play; then the X + Y chord is not looked for in play (X and Y at once, no wait).
+    // (The review) Each such press is judged as it goes down (in play, the binding Shift then), and ends for good with its place (a menu, the
+    // mod's menu, a seat...; fix219: not the hand scanner, where the shift works too): no shift coming back mid-press.
+    bool       shift_src[GameFlow::kBtnCount]{}; // (the buttons making the shift now)
+    bool       any_shift_bind = false;
+    {
+        struct ShiftPress {
+            bool was[4]{ false, false, false, false };
+            bool on[4]{ false, false, false, false };
+        };
+        static ShiftPress sp{};
+        const bool raw_btn[4]{ is_action_active_any_joystick(m_action_a_button_right), is_action_active_any_joystick(m_action_b_button_right),
+            is_action_active_any_joystick(m_action_a_button_left), is_action_active_any_joystick(m_action_b_button_left) };
+        const bool shift_place = applies(GameFlow::kActShift); // (fix219: in play, also with the hand scanner up)
+        for (int i = 0; i < GameFlow::kBtnCount; ++i) {
+            if (i < 4) {
+                if (raw_btn[i] && !sp.was[i]) {
+                    sp.on[i] = shift_place && bind[i] == GameFlow::kActShift;
+                }
+                if (!raw_btn[i] || !shift_place) {
+                    sp.on[i] = false; // (let go, or its place ended: not again until a new press)
+                }
+                sp.was[i]    = raw_btn[i];
+                shift_src[i] = sp.on[i];
+            } else {
+                shift_src[i] = trig_in[i - 4] && tb.act[i - 4] == GameFlow::kActShift;
+            }
+            // (The review) A trigger set to Shift counts only while it can be the shift (the left one not the left weapon's).
+            if (bind[i] == GameFlow::kActShift && shift_place && !(i == GameFlow::kBtnLeftTrigger && lt_owned)) {
+                any_shift_bind = true;
+            }
+        }
+    }
+    const bool button_shift = shift_src[0] || shift_src[1] || shift_src[2] || shift_src[3] || shift_src[4] || shift_src[5];
+
     // (fix208) The shift: Touch X and Y held together (the two face buttons of the left controller, the same buttons whatever the face-button
     // layout or Swap Controller Inputs; on Index its left A and B). While it is held: Touch A taps Start (the Data menu; in a menu whatever
     // Start does there, as the menu button), Touch B does nothing (it is not sent while the shift is held, nor until let go), the left trigger
@@ -348,6 +509,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                 send_xy[h]       = !menu && raw[h];
             }
             sf.active      = false;
+            sf.chord       = false;
             sf.a_taken     = false;
             sf.b_taken     = false;
             sf.start_until = {};
@@ -367,12 +529,13 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                         sf.send_until[h] = {};
                     }
                     sf.down_at[h]    = now;
-                    sf.lone[h]       = sf.active ? Shift::Lone::Consumed : Shift::Lone::Deciding;
+                    // (fix215) In play with a button set to Shift there is no chord to wait for: X and Y go at once.
+                    sf.lone[h] = sf.chord ? Shift::Lone::Consumed : (any_shift_bind ? Shift::Lone::Sending : Shift::Lone::Deciding);
                 }
             }
             // Both down and both still being decided: the second came within the window (or both at once).
-            if (!sf.active && raw[0] && raw[1] && sf.lone[0] == Shift::Lone::Deciding && sf.lone[1] == Shift::Lone::Deciding) {
-                sf.active     = true;
+            if (!any_shift_bind && !sf.chord && raw[0] && raw[1] && sf.lone[0] == Shift::Lone::Deciding && sf.lone[1] == Shift::Lone::Deciding) {
+                sf.chord      = true;
                 sf.lone[0]    = Shift::Lone::Consumed;
                 sf.lone[1]    = Shift::Lone::Consumed;
                 sf.dpad_armed = push < 0.3f; // (a stick already pushed gives no D-pad until it is back in the middle)
@@ -382,9 +545,25 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                                 gap.count())
                         .c_str());
             }
-            if (sf.active && !raw[0] && !raw[1]) {
-                sf.active = false;
+            if (sf.chord && !raw[0] && !raw[1]) {
+                sf.chord = false;
                 log("off (both let go)");
+            }
+            // (fix215) The shift: the chord, or a button set to Shift held (in play).
+            {
+                const bool was_active = sf.active;
+                sf.active             = sf.chord || button_shift;
+                if (sf.active && !was_active && !sf.chord) {
+                    sf.dpad_armed = push < 0.3f;
+                    if (sf.button_logs < 20) { // (the review: their own cap)
+                        ++sf.button_logs;
+                        spdlog::info("[Buttons] (fix215) the shift on: a button set to Shift is held (A taps Start, Y taps LB (fix219), the other "
+                                     "trigger is LB or RB, the right stick the D-pad; also with the hand scanner up)");
+                    }
+                } else if (!sf.active && was_active && !sf.chord && !button_shift && sf.button_logs < 20) {
+                    ++sf.button_logs;
+                    spdlog::info("[Buttons] (fix215) the shift off: the Shift button let go");
+                }
             }
             for (int h = 0; h < 2; ++h) {
                 switch (sf.lone[h]) {
@@ -418,7 +597,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
             }
             // Touch A pressed while the shift is held: Start, until let go (also once the shift is let go first). Touch B down at any moment of
             // the shift (pressed in it, or already held as it began): nothing, until let go (a B held into it or out of it gives no fresh press).
-            if (sf.active && a_fresh) {
+            if (sf.active && a_fresh && !shift_src[GameFlow::kBtnA]) { // (fix215: not A itself set to Shift)
                 sf.a_taken     = true;
                 sf.start_until = now + kShiftTap;
                 log(GameFlow::isShowingMenu() ? "A: Start tapped (in a menu: as the menu button there)" : "A: Start tapped (the Data menu)");
@@ -479,33 +658,40 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                 if (frame_or_menu) {
                     if (left) {
                         sf.lb_until = {};
-                    } else {
-                        sf.rb_on = false;
                     }
+                    sf.rb_by[h] = false; // (fix215, the review: each trigger's own RB)
                     continue;
                 }
+                // (fix215, the review) Which lane this trigger gives: by the controller in your hand for the X + Y chord (fix208), by the
+                // game's hand for a Shift button (with Swap Controller Inputs the gun hand's trigger is RB).
+                const bool lb_lane = sf.chord ? left : (wants_swap ? !left : left);
                 if (!sf.trig_withheld[h]) { // (the review: an LB tap under way keeps its length; RB ends with its trigger)
-                    if (!left) {
-                        sf.rb_on = false;
-                    }
+                    sf.rb_by[h] = false;
                     continue;
                 }
-                if (left && fresh && sf.active) {
+                // (fix215) A trigger that is the shift itself (set to Shift) gives no LB or RB (it stays kept from everything else meanwhile).
+                if (shift_src[GameFlow::kBtnLeftTrigger + (wants_swap ? 1 - h : h)]) {
+                    sf.rb_by[h] = false;
+                    continue;
+                }
+                if (lb_lane && fresh && sf.active) {
                     sf.lb_until = now + kThumbTap;
                     if (sf.trig_logs < 20) {
                         ++sf.trig_logs;
-                        spdlog::info("[Buttons] (fix208) the shift: the left trigger taps LB{}", GameFlow::isShowingMenu() ? " (the menu's previous tab)" : "");
+                        spdlog::info("[Buttons] (fix208) the shift: {} trigger taps LB{}", left ? "the left" : "the right", GameFlow::isShowingMenu() ? " (the menu's previous tab)" : "");
                     }
                 }
-                if (!left) {
+                if (lb_lane) {
+                    sf.rb_by[h] = false;
+                } else {
                     if (fresh && sf.active) {
-                        sf.rb_on = true;
+                        sf.rb_by[h] = true;
                         if (sf.trig_logs < 20) {
                             ++sf.trig_logs;
-                            spdlog::info("[Buttons] (fix208) the shift: the right trigger holds RB{}", GameFlow::isShowingMenu() ? " (the menu's next tab)" : "");
+                            spdlog::info("[Buttons] (fix208) the shift: {} trigger holds RB{}", left ? "the left" : "the right", GameFlow::isShowingMenu() ? " (the menu's next tab)" : "");
                         }
                     } else if (!sf.trig_down[h]) {
-                        sf.rb_on = false;
+                        sf.rb_by[h] = false;
                     }
                 }
             }
@@ -528,7 +714,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         send_ab[1]        = raw_b && !sf.b_taken && !sf.b_swallow;
         shift_start_tap   = now < sf.start_until;
         shift_lb          = now < sf.lb_until;
-        shift_rb          = sf.rb_on;
+        shift_rb          = sf.rb_by[0] || sf.rb_by[1];
         shift_dpad        = now < sf.dpad_until ? sf.dpad_bit : 0;
         shift_stick_taken = sf.stick_taken;
     }
@@ -588,117 +774,234 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         }
         // (fix212) A B grenade in your hand is dropped as the mod's menu opens (the game would throw it as its button goes).
         HandActions::SetButtonGrenade(false, g_face_shoulders.b_rb, g_face_shoulders.serial);
+        // (fix215) A power press held into the mod's menu: done (no retry meanwhile); no crouch tap running on.
+        if (g_face_shoulders.p_on) {
+            g_face_shoulders.p_cut = true;
+        }
+        HandActions::RequestButtonPower(g_face_shoulders.power_serial, false);
+        g_face_shoulders.crouch_until = {};
         return;
     }
 
+    // (fix215) The buttons in play (above): each action's input now, from the buttons set to it (two buttons on one action: either), and
+    // each letter's own job where its button's press is not a binding's (menus, and everything outside play, as before). A button set to
+    // Shift makes the shift above and nothing here. (The review) Each press keeps the job it began with until let go: judged as it goes down
+    // (bound now: its binding's action, else its letter's), a binding changed mid-press not followed; a binding's press never becomes its
+    // letter (a B held as the grenade into a menu gives no back there), and a letter's press never becomes a binding's. The actions stop with
+    // their place (held_act is the press's, act the press's in its place now); the grenade, the power and the scanner read held_act, so
+    // their own rules end a press whose place ended (the grenade dropped, not thrown).
+    struct FacePress {
+        bool was[4]{ false, false, false, false };
+        int  act[4]{ -1, -1, -1, -1 };             // the action this press began with (-1: its letter's)
+        bool cut[4]{ false, false, false, false }; // (the review) its place ended meanwhile: no action from it again until let go
+        int  shift_y_logs{ 0 };                   // (fix219)
+    };
+    static FacePress fp{};
+    bool b_taken_by_shift = false; // (the review) B's grenade press taken by the shift as it began (dropped, not thrown)
+    bool held_act[GameFlow::kActCount]{}; // the presses' own (also those whose place ended: the grenade's rules see them, and drop it)
+    bool act_now[GameFlow::kActCount]{};  // ...and only those still in their place (cut ones never come back mid-press)
+    {
+        const bool face_in[4]{ touch_a, touch_b, touch_x, touch_y };
+        for (int i = 0; i < 4; ++i) {
+            if (face_in[i] && !fp.was[i]) {
+                fp.act[i] = bound(i) ? bind[i] : -1;
+                fp.cut[i] = false;
+                // (fix219) Y pressed while a button set to Shift is held (the left trigger by default; in play, also with the hand scanner up,
+                // as the shift is): an LB tap (the hand scanner on or off, as a button set to the hand scanner; in place of fix218's power),
+                // whatever Y is set to; for the whole press (also once the shift is let go), and Y's own job not sent for it. A Y pressed before
+                // the shift keeps its own job. Not the X + Y chord's shift (Y is part of it), nor Y itself the Shift.
+                if (i == GameFlow::kBtnY && button_shift && !shift_src[GameFlow::kBtnY] && bind[GameFlow::kBtnY] != GameFlow::kActShift) {
+                    fp.act[i] = GameFlow::kActScanner;
+                    if (fp.shift_y_logs < 20) {
+                        ++fp.shift_y_logs;
+                        spdlog::info("[Buttons] (fix219) the shift + Y: an LB tap (the hand scanner {}; Y's own job not sent)",
+                            bind_scanner ? "closed" : "on or off");
+                    }
+                }
+            }
+            if (!face_in[i]) {
+                if (i == GameFlow::kBtnB && fp.was[i] && g_shift.b_taken && fp.act[i] == GameFlow::kActGrenade) {
+                    b_taken_by_shift = true;
+                }
+                fp.act[i] = -1;
+                fp.cut[i] = false;
+            }
+            fp.was[i] = face_in[i];
+            if (fp.act[i] >= 0 && !applies(fp.act[i])) {
+                fp.cut[i] = true;
+            }
+            if (face_in[i] && fp.act[i] >= 0) {
+                held_act[fp.act[i]] = true;
+                if (!fp.cut[i]) {
+                    act_now[fp.act[i]] = true;
+                }
+            }
+        }
+        for (int g = 0; g < 2; ++g) {
+            if (tb.mine[g] && tb.act[g] >= 0) {
+                held_act[tb.act[g]] = true; // (the review: a trigger's grenade whose place ended is still held: dropped, not thrown)
+                if (!tb.cut[g]) {
+                    act_now[tb.act[g]] = true;
+                }
+            }
+        }
+    }
+    bool act[GameFlow::kActCount]{};
+    for (int a = 0; a < GameFlow::kActCount; ++a) {
+        act[a] = act_now[a] && applies(a);
+    }
+    const bool letter_a  = fp.act[GameFlow::kBtnA] < 0 && face_a; // (the letters' own jobs: bindings only as printed, so face_ = touch_ then)
+    const bool letter_b  = fp.act[GameFlow::kBtnB] < 0 && face_b;
+    const bool letter_x  = fp.act[GameFlow::kBtnX] < 0 && face_x;
+    const bool letter_y  = fp.act[GameFlow::kBtnY] < 0 && face_y;
+    const bool use_in    = letter_a || act[GameFlow::kActUse];
+    const bool reload_in = letter_x || act[GameFlow::kActReload];
+    // (A trigger set to something else: its pull is that, not a shot; the right trigger set to Fire is as before.)
+    const bool right_trigger_bound = tb.mine[1];
+
     // (fix179) The game's A (use: take, open, talk) held back while a hand holds you on a wall (Climbing), a press begun then until it is
-    // let go. (fix194: this comment called A jump before; Starfield's jump is Y, which is not held back here.)
+    // let go. (fix194: this comment called A jump before; Starfield's jump is Y, which is not held back here.) (fix215: Use, from the
+    // buttons set to it in play.)
     {
         static bool a_held_back = false;
-        if (Climbing::Active() && face_a) {
+        if (Climbing::Active() && use_in) {
             a_held_back = true;
-        } else if (!face_a) {
+        } else if (!use_in) {
             a_held_back = false;
         }
-        if (face_a && !a_held_back) {
+        if (use_in && !a_held_back) {
             pXinputGamepad->wButtons |= XINPUT_GAMEPAD_A;
         }
     }
 
-    // (fix209) In play, B and Y have the shoulder buttons' jobs: B is the grenade (the game's RB, held while B is: readied, thrown as it is let
-    // go) and Y the hand scanner (a tap of the game's LB, as the left thumbrest's: on or off), since the right stick jumps and crouches there.
-    // Exactly where that stick does (on foot in first person with "Level view" on; not in menus, conversations, build mode, the favorites,
-    // seats or the pilot's seat, on ladders or the flat screen, nor while the game holds you still), except that Y also works with the hand
-    // scanner up (its LB closes it); B there stays the game's B (the scanner's back), not RB (its surface map). With "Level view" off Y jumps
-    // and B crouches as before (the stick does not then), and the old face-button layout is left as it was. Each press keeps the job it began
-    // with until let go (a B held as a menu opens gives no back there; its RB just ends). Y's press is the shift's lone one (its chord wait
-    // first). The LB and RB go in with the others' after the menu pointer's filter (below), never together in play.
-    bool b_rb_now = false; // the game's RB from B now
-    bool b_power_now = false; // (fix211) the game's LB + RB from B now (your power)
-    bool y_lb_now = false; // the game's LB from Y now (its tap)
+    // (fix209, fix215) The shoulder-button actions and the others in play, from the buttons set to them (act, above): Grenade (readied in
+    // your hand by HandActions, thrown with your swing as it is let go; fix212), Power (cast by HandActions as the palm push; fix211/212),
+    // Hand scanner (an LB tap, as the left thumbrest's: on or off; with the scanner up it closes it), Jump (the game's Y held), Crouch (a tap
+    // of the game's B). The letters not bound now (menus...) send their own B and Y, as before. Each press keeps the job it began with until
+    // let go (a grenade held as a menu opens gives no back there; its RB just ends). The LB and RB go in with the others' after the menu
+    // pointer's filter (below), never together in play.
+    bool b_rb_now = false;    // the game's RB from a grenade press now (only one HandActions refused: fix209's RB)
+    bool b_power_now = false; // (fix211) the game's LB + RB from a power press now (HandActions sends it: PressPower)
+    bool y_lb_now = false;    // the game's LB from a hand scanner press now (its tap)
     {
         auto&      fs          = g_face_shoulders;
-        const bool remap_place = as_printed && GameFlow::gStore.internalSettings.levelView && GameFlow::isInFirstPerson() &&
-                                 !GameFlow::isShowingMenu() && !GameFlow::isInDialogue() && !GameFlow::isWorkshopShown() &&
-                                 !GameFlow::isFavoritesShown() && !FavoritesWheel::IsOpen() && !GameFlow::isPilotingShip() &&
-                                 !LeftWeapon::PlayerSeated() && !GameFlow::isOnLadder() && !LadderClimb::HeadWanted() && !GameFlow::isImmovable() &&
-                                 !GameFlow::isControlledByAI() && !ModSettings::showFlatScreenDisplay();
-        const bool scanner = GameFlow::isScannerOpen();
-        if (face_b && !fs.b_was) {
-            // (The review) A press begun in such a place, or within kAfterMenu of one closing (the thumbrests' guard's own places: a menu, a
-            // conversation, build mode, the hand scanner, the mod's menu; as last looked at), or while climbing: nothing until let go.
-            const auto& g           = g_shoulders;
-            const bool  after_place = g.menu_was || (g.menu_closed_at != Shoulders::Clock::time_point{} && now - g.menu_closed_at < kAfterMenu);
-            fs.b_rb  = remap_place && !scanner; // (B's job in play: the grenade, or (fix211) the power)
-            // (fix211) "B in play: Power": the press is your power, once a press however long B is held. Only with neither LB nor RB in the
-            // last report (a scanner tap, a grenade's RB, the thumbrests': never mixed with them). (fix212) Cast by HandActions as a palm
-            // push is (LB + RB for 200 ms, its guards; aimed along your hand with no weapon out, else as the game aims).
-            fs.b_power = fs.b_rb && GameFlow::gStore.internalSettings.bButtonPower;
+        const bool remap_place = bind_place; // (fix215: where the bindings apply; the scanner apart, below)
+        const bool scanner     = bind_scanner;
+        // (The review) The press's own, not cut off at its place: their rules below end it as its place ends (the grenade dropped).
+        const bool grenade_in  = held_act[GameFlow::kActGrenade];
+        const bool power_in    = held_act[GameFlow::kActPower];
+        const bool scanner_in  = held_act[GameFlow::kActScanner];
+        const bool jump_in     = act[GameFlow::kActJump];
+        const bool crouch_in   = act[GameFlow::kActCrouch];
+        // (The review) A press begun in such a place, or within kAfterMenu of one closing (the thumbrests' guard's own places: a menu, a
+        // conversation, build mode, the hand scanner, the mod's menu; as last looked at), or while climbing: nothing until let go.
+        const auto& g           = g_shoulders;
+        const bool  after_place = g.menu_was || (g.menu_closed_at != Shoulders::Clock::time_point{} && now - g.menu_closed_at < kAfterMenu);
+        // The grenade.
+        if (grenade_in && !fs.b_was) {
+            fs.b_rb      = remap_place && !scanner;
+            fs.shift_cut = false; // (a new press)
             // (fix212) A grenade press while a grenade is in your hand (the shoulder gesture's): nothing until let go. (The review: one made
-            // while the last one is still being thrown waits in HandActions instead, and is taken then if B is still held.)
-            const bool still_owned = fs.b_rb && !fs.b_power && HandActions::GrenadeInHand();
-            fs.b_cut   = fs.b_rb && (after_place || Climbing::Active() || (fs.b_power && (g.lb_in_last || g.rb_in_last)) || still_owned);
+            // while the last one is still being thrown waits in HandActions instead, and is taken then if still held.)
+            const bool still_owned = fs.b_rb && HandActions::GrenadeInHand();
+            // (fix215, the review) Nor while a power's LB + RB is being sent (its RB would be left over).
+            fs.b_cut = fs.b_rb && (after_place || Climbing::Active() || still_owned || HandActions::PressPower());
             ++fs.serial; // (fix212) each press its own number, for HandActions' answer
             if (fs.b_rb && fs.logs < 20) {
                 ++fs.logs;
-                spdlog::info("[Buttons] (fix209) B in play: {}",
-                    fs.b_cut ? (Climbing::Active()                               ? "nothing while climbing (until let go)"
-                                : after_place                                    ? "nothing just after a menu closed (until let go)"
-                                : still_owned                                    ? "(fix212) nothing: a grenade is in your hand (until let go)"
-                                                                                 : "(fix211) no power: LB or RB is already held (until let go)")
-                    : fs.b_power ? "(fix211) your power (asked of HandActions: cast as the palm push)"
-                                 : "the grenade (fix212: readied in your hand by HandActions, or RB held while B is if it is refused)");
+                spdlog::info("[Buttons] (fix209) the grenade in play: {}",
+                    !fs.b_cut            ? "(fix212) readied in your hand by HandActions (or RB held while held, if refused)"
+                    : Climbing::Active() ? "nothing while climbing (until let go)"
+                    : after_place        ? "nothing just after a menu closed (until let go)"
+                                         : "(fix212) nothing: a grenade is in your hand (until let go)");
             }
         }
-        if (!face_b) {
-            fs.b_rb    = false;
-            fs.b_cut   = false;
-            fs.b_power = false;
+        // (fix215, the review) B held as the grenade and taken by the shift as it began: dropped, not thrown (told as a cut until the shift
+        // lets B go, or a new grenade press).
+        if (b_taken_by_shift && fs.b_rb) {
+            fs.shift_cut = true;
         }
-        fs.b_was = face_b;
+        if (!g_shift.b_taken) {
+            fs.shift_cut = false;
+        }
+        if (!grenade_in) {
+            fs.b_rb  = false;
+            fs.b_cut = false;
+        }
+        fs.b_was = grenade_in;
         // (The review) Its place ended while held (a menu opened...): this press is done, no RB again (a second grenade) until let go.
         if (fs.b_rb && !(remap_place && !scanner)) {
             fs.b_cut = true;
         }
-        // (The review) Y's tap ends with its place.
+        // (fix212) HandActions readies it in your hand (its copy shown with no weapon in your hands) and holds RB itself (PressGrenade) until
+        // the button is let go, then throws it with your hand's swing; told each poll. Only a press it refused (a melee weapon to throw in that
+        // hand, something held in it, no grenade equipped...) is fix209's RB held while the button is.
+        const bool b_grenade = fs.b_rb && !fs.b_cut && remap_place && !scanner;
+        HandActions::SetButtonGrenade(b_grenade, (fs.b_rb && fs.b_cut) || fs.shift_cut, fs.serial);
+        b_rb_now = b_grenade && HandActions::ButtonGrenadeAnswer(fs.serial) == 0;
+        // The power (fix211): once a press however long it is held; only with neither LB nor RB in the last report (never mixed with a
+        // scanner tap, a grenade's RB, the thumbrests'); the after-menu guard and the climbing cut as the grenade's. (fix212) Cast by
+        // HandActions as the palm push (LB + RB for 200 ms, its guards; aimed along your hand with no weapon out, else as the game aims); a
+        // press refused for its cooldown or a grenade is tried again for 400 ms while held.
+        if (power_in && !fs.p_was) {
+            fs.p_on  = remap_place && !scanner;
+            fs.p_cut = fs.p_on && (after_place || Climbing::Active() || g.lb_in_last || g.rb_in_last);
+            if (fs.p_on && !fs.p_cut) {
+                ++fs.power_serial;
+            }
+            if (fs.p_on && fs.logs < 20) {
+                ++fs.logs;
+                spdlog::info("[Buttons] (fix211) your power in play: {}",
+                    !fs.p_cut            ? "asked of HandActions (cast as the palm push)"
+                    : Climbing::Active() ? "nothing while climbing (until let go)"
+                    : after_place        ? "nothing just after a menu closed (until let go)"
+                                         : "no power: LB or RB is already held (until let go)");
+            }
+        }
+        if (!power_in) {
+            fs.p_on  = false;
+            fs.p_cut = false;
+        }
+        fs.p_was = power_in;
+        if (fs.p_on && !(remap_place && !scanner)) {
+            fs.p_cut = true;
+        }
+        HandActions::RequestButtonPower(fs.power_serial, fs.p_on && !fs.p_cut && power_in && remap_place && !scanner);
+        b_power_now = HandActions::PressPower() && fs.p_on;
+        // The hand scanner: an LB tap as its press begins (also with the scanner up: it closes it); the tap ends with its place.
         if (!remap_place) {
             fs.lb_until = {};
         }
-        if (face_y && !fs.y_was) {
+        if (scanner_in && !fs.y_was) {
             fs.y_lb = remap_place;
             if (fs.y_lb) {
                 fs.lb_until = now + kThumbTap;
                 if (fs.logs < 20) {
                     ++fs.logs;
-                    spdlog::info("[Buttons] (fix209) Y in play: the hand scanner (an LB tap){}", scanner ? ", closing it" : "");
+                    spdlog::info("[Buttons] (fix209) the hand scanner in play: an LB tap{}", scanner ? ", closing it" : "");
                 }
             }
         }
-        if (!face_y) {
+        if (!scanner_in) {
             fs.y_lb = false;
         }
-        fs.y_was = face_y;
-        // (fix212) B's grenade: HandActions readies it in your hand (its copy shown with no weapon in your hands) and holds RB itself
-        // (PressGrenade) until B is let go, then throws it with your hand's swing; told each poll. Only a press it refused (a melee weapon to
-        // throw in that hand, something held in it, no grenade equipped...) is fix209's RB held while B is.
-        const bool b_grenade = fs.b_rb && !fs.b_power && !fs.b_cut && remap_place && !scanner;
-        HandActions::SetButtonGrenade(b_grenade, fs.b_rb && !fs.b_power && fs.b_cut, fs.serial);
-        b_rb_now    = b_grenade && HandActions::ButtonGrenadeAnswer(fs.serial) == 0;
-        b_power_now = HandActions::PressPower() && fs.b_power; // (fix212: HandActions sends it, PressPower)
-        // (fix212) B's power asked of HandActions: the press's number, and whether B is still held for it (a press refused for the cooldown
-        // or a grenade is tried again for 400 ms while it is).
-        HandActions::RequestButtonPower(fs.b_power && !fs.b_cut ? fs.serial : fs.power_asked, fs.b_power && !fs.b_cut && face_b && remap_place && !scanner);
-        if (fs.b_power && !fs.b_cut) {
-            fs.power_asked = fs.serial;
-        }
+        fs.y_was = scanner_in;
         if (HandActions::PressPower()) {
-            fs.lb_until = {}; // (fix211) no scanner tap of Y's during a power (its LB would outlast the power's)
+            fs.lb_until = {}; // (fix211) no scanner tap during a power (its LB would outlast the power's)
         }
         y_lb_now = now < fs.lb_until && remap_place;
-        if (face_b && !fs.b_rb) { // (fix194: Touch B as printed, Touch X in the old layout)
+        // (fix215) Crouch: a tap of the game's B as its press begins (sneak on or off), as the right stick's.
+        if (crouch_in && !fs.crouch_was && remap_place && !scanner) {
+            fs.crouch_until = now + kShiftTap;
+        }
+        fs.crouch_was        = crouch_in;
+        const bool crouch_tap = now < fs.crouch_until && remap_place && !scanner;
+        // The game's B: its letter where B is not bound (menus, the scanner's back...), or Crouch's tap. The game's Y: its letter, or Jump
+        // (held: the boost pack keeps going).
+        if (letter_b || crouch_tap) { // (fix194: Touch B as printed, Touch X in the old layout)
             pXinputGamepad->wButtons |= XINPUT_GAMEPAD_B;
         }
-        if (face_y && !fs.y_lb) { // (fix194: Touch Y as printed, Touch B in the old layout)
+        if (letter_y || jump_in) { // (fix194: Touch Y as printed, Touch B in the old layout)
             pXinputGamepad->wButtons |= XINPUT_GAMEPAD_Y;
         }
     }
@@ -708,18 +1011,22 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // button held should sheath the left one). Such a press (judged as it starts, in play) is held back from the game: held 0.35 s, the left
     // one is put away alone; let go sooner, it reaches the game as a tap then (60 ms).
     // (The review: its state is g_y_hold, reset while the mod's menu is drawn, above.)
+    // (fix215, the review) A reload press whose place ended (still held, no longer the action: a menu opened...) gives no tap of X there.
+    if (held_act[GameFlow::kActReload] && !reload_in) {
+        g_y_hold.done = true;
+    }
     {
         auto&      y     = g_y_hold;
         const auto y_now = std::chrono::steady_clock::now();
-        if (face_x && !y.was_down) {
+        if (reload_in && !y.was_down) {
             y.held_back = !GameFlow::isShowingMenu() && !GameFlow::isInDialogue() && !GameFlow::isWorkshopShown() && !GameFlow::isPilotingShip() &&
                           GameFlow::isInFirstPerson() && LeftWeapon::OnlyLeftOut();
             y.since = y_now;
             y.done  = false;
         }
-        bool send = face_x;
+        bool send = reload_in;
         if (y.held_back) {
-            if (face_x) {
+            if (reload_in) {
                 send = false;
                 if (!y.done && y_now - y.since >= std::chrono::milliseconds(350)) {
                     y.done = true;
@@ -732,7 +1039,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                 y.held_back = false;
             }
         }
-        y.was_down = face_x;
+        y.was_down = reload_in;
         if (send || y_now < y.tap_until) {
             pXinputGamepad->wButtons |= XINPUT_GAMEPAD_X;
         }
@@ -744,8 +1051,8 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     {
         static bool was_down = false;
         static auto first_at = std::chrono::steady_clock::time_point{};
-        const bool  pressed  = face_x && !was_down;
-        was_down             = face_x;
+        const bool  pressed  = reload_in && !was_down;
+        was_down             = reload_in;
         if (pressed && !GameFlow::isShowingMenu() && !GameFlow::isWorkshopShown()) { // (fix175: nor in build mode, where it is X: delete)
             if (first_at != std::chrono::steady_clock::time_point{} && now - first_at < std::chrono::milliseconds(400)) {
                 LeftWeapon::ToggleSheathed();
@@ -858,7 +1165,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
             LeftWeapon::LeftTriggerPulled();
         }
         // (fix179, the review) A reload-button press held back from the game (only the left weapon out, above) is no hold for it.
-        LeftWeapon::NoteYHeld(face_x && !g_y_hold.held_back);
+        LeftWeapon::NoteYHeld(reload_in && !g_y_hold.held_back); // (fix215: the reload action, from the buttons set to it in play)
     }
 
 
@@ -1053,7 +1360,20 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // (fix175: nor in build mode, where the right trigger is RT: rotate.)
     const bool melee_trigger_off = GameFlow::gStore.internalSettings.impactMelee && !GameFlow::isShowingMenu() && !GameFlow::isWorkshopShown() &&
                                    HandGrab::MeleeWeaponOut() != 0;
-    if (is_right_trigger_down && !right_trigger_held_back && !melee_trigger_off) {
+    // (fix215) Not a right trigger set to something else in play (its pull is that); Fire from the buttons set to it (as the trigger's,
+    // not with a melee weapon out in your right hand).
+    if (is_right_trigger_down && !right_trigger_held_back && !melee_trigger_off && !right_trigger_bound) {
+        pXinputGamepad->bRightTrigger = 255;
+    }
+    // (The review) With the right trigger's own hold-backs: not while a hand holds you on a wall or a thrown weapon is guided, a press begun
+    // then until it is let go.
+    static bool fire_back = false;
+    if (act[GameFlow::kActFire] && (Climbing::Active() || MeleeThrow::BlocksRightTrigger())) {
+        fire_back = true;
+    } else if (!act[GameFlow::kActFire]) {
+        fire_back = false;
+    }
+    if (act[GameFlow::kActFire] && !melee_trigger_off && !HandGrab::SuppressRightTrigger() && !fire_back) {
         pXinputGamepad->bRightTrigger = 255;
     }
     // The trigger that equipped a picked-up weapon, still held once the weapon is out: it fires (a fresh press for the game).
@@ -1676,7 +1996,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         MenuPointer::HoldModeKey();
     } else if (shift_lb || shift_rb) {
         // (The review) Skipped (a grenade owns RB, or the favorites wheel is open): done, not sent later without a fresh pull.
-        g_shift.rb_on    = false;
+        g_shift.rb_by[0] = g_shift.rb_by[1] = false;
         g_shift.lb_until = {};
     }
     const bool rb_before_filter = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0; // (fix192)
@@ -1820,7 +2140,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     {
         auto&      fs = g_face_shoulders;
         const bool rb = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
-        if (fs.b_sent && !rb && fs.b_rb && !fs.b_power) {
+        if (fs.b_sent && !rb && fs.b_rb) {
             fs.b_cut = true;
         }
         fs.b_sent = b_rb_now && rb;

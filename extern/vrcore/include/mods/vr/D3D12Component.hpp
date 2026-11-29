@@ -235,8 +235,18 @@ private:
             bool from_left{false};
             float eyes_apart{0.0f};
         };
+        // (fix213) scope: the scope's eyepiece drawn into the image after the copy (ScopeSight::draw): the picture's frame, what the
+        // picture is (0 the left view's, 1 the right view's: full stereo; 2 one of its own: mono; -1 nothing drawn), and the other eye's
+        // picture of the frame (full stereo: the magnified crop's source; null: none) with its lens and state.
+        struct Scope {
+            int picture{-1};
+            uint32_t frame{0};
+            ID3D12Resource* other{nullptr};
+            Vector4f other_frustum{};
+            D3D12_RESOURCE_STATES other_state{D3D12_RESOURCE_STATE_PRESENT};
+        };
         bool copy(uint32_t swapchain_idx, ID3D12Resource* src, const Vector4f& frustum, D3D12_RESOURCE_STATES src_state = D3D12_RESOURCE_STATE_PRESENT,
-            const Beam& beam = Beam{});
+            const Beam& beam = Beam{}, const Scope& scope = Scope{});
         void wait_for_all_copies() {
             std::scoped_lock _{this->mtx};
 
@@ -736,7 +746,8 @@ private:
     } m_diag{};
     void diag_pictures(VR* vr, ID3D12Resource* game_picture, bool native, const char* eyes, ID3D12CommandQueue* queue);
     // The left eye of a full stereo frame into its eye image (true), or nothing when that frame's world picture is not there.
-    bool present_native_left(uint32_t frame);
+    // (fix213) right_picture: the frame's right eye's picture (the game's; null: none), for the left eye's magnified scope crop.
+    bool present_native_left(uint32_t frame, ID3D12Resource* right_picture = nullptr);
     // (fix147) A full stereo frame whose own left picture is not there: the left eye's last picture into its eye image again, submitted
     // with the pose it was drawn with (the right eye's with this frame's), as AER does; only while that picture is recent (3 frames,
     // 100 ms) and both poses are known. False: not (the caller shows the game's picture to both eyes from the head's middle).

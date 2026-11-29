@@ -50,10 +50,10 @@ you changed the game's bindings, that column changes too.
 | VR input | Gamepad button it sends | Starfield's default action |
 | - | - | - |
 | Right **A** | A | Use / take / talk. Hold on an object: the game's own grab. In menus: select |
-| Right **B** | RB in play (held while B is), or LB + RB tapped with "B in play: Power"; B in menus | In play: grenade: hold to ready it (it shows in your hand while no weapon is out), let go to throw it with your swing (no swing: where the game aims); or your power with Settings > VR > "B in play: Power" (aimed with your hand when no weapon is out, else as the game aims). In menus: back. With "Level view" off, and in the hand scanner: B (sneak; the scanner's back) |
+| Right **B** | RB in play (held while B is), or LB + RB tapped when set to Power (Buttons in play); B in menus | In play: grenade: hold to ready it (it shows in your hand while no weapon is out), let go to throw it with your swing (no swing: where the game aims); or your power when B is set to Power in Settings > VR > "Buttons in play" (aimed with your hand when no weapon is out, else as the game aims). In menus: back. With "Level view" off, and in the hand scanner: B (sneak; the scanner's back) |
 | Left **X** | X | Reload. Hold: put your weapon away or draw it. In menus: drop, transfer (see the hints) |
 | Left **Y** | LB in play, a tap; Y in menus | In play: hand scanner on or off. In menus: favorite (see the hints). With "Level view" off: Y (jump; in the air the boost pack) |
-| Left **X** and **Y** held together: the **shift** | Nothing by themselves | While held: right **A** = Start, left / right trigger = LB / RB, right thumbstick = D-pad, right **B** = nothing (see below) |
+| Left trigger (default "Shift"), or left **X** and **Y** held together: the **shift** | Nothing by themselves | While held: right **A** = Start, left / right trigger = LB / RB, right thumbstick = D-pad, right **B** = nothing; with the left trigger (a button set to Shift) left **Y** = LB, and it works with the hand scanner up too (see below) |
 | Left thumbstick | Left stick | Move |
 | Left thumbstick click | Left stick click | Sprint |
 | Right thumbstick left / right | Right stick | Turn (see [Moving and looking](#moving-and-looking)) |
@@ -66,22 +66,38 @@ you changed the game's bindings, that column changes too.
 | Left menu button | Start (Menu) | Data menu |
 | Left grip held + left menu button (menus and build mode only) | Back (View) | The menu's View (for example missions in the star map). Never in play: first / third person can't be switched from the controllers |
 | Shift + right **A** | Start (Menu), a tap | Data menu (in a menu: what Start does there, for example the pause menu from the Data menu). Works on every controller, also where the menu button doesn't reach the game (for example SteamVR) |
-| Shift + left trigger | LB, a tap | Hand scanner on or off; in menus the previous tab |
-| Shift + right trigger | RB, held while pulled | Grenade (thrown as you let go); in menus the next tab |
+| Shift + left trigger | LB, a tap | Hand scanner on or off; in menus the previous tab (with the X + Y shift: the left trigger set to Shift is the shift itself) |
+| Shift + right trigger | RB, held while pulled | Grenade (thrown as you let go); in menus the next tab. Left-handed with the left trigger as the shift: your gun hand's trigger is RB |
 | Shift + right thumbstick | D-pad, one press for each push | Quick keys; in menus, moving through them |
+| Shift + left **Y** (the left trigger or another button set to Shift held; in play and in the hand scanner) | LB, a tap | Hand scanner on or off (in the scanner: closes it). Not with the X + Y shift (Y is part of it); Y's own job is not sent for that press, and a Y pressed before the shift keeps its own job |
 | Palm push (see [Powers](#powers)) | LB + RB together | Your power |
 | D-pad | From the shift, or combos (see [Favorites wheel](#favorites-wheel)) | Quick keys |
 
 - Each face button sends the game's button with the same letter, so the game's button prompts match your controllers.
   The old layout (right B = Y, left X = B, left Y = X) is one setting away: see
   [Face buttons: the old layout](#face-buttons-the-old-layout).
-- **In play** (on foot in first person, with "Level view" on) **B is the grenade (or your power, with "B in play: Power") and Y the hand scanner**: the right stick jumps
-  and crouches instead. Each press keeps the job it started with until you let go. Y also closes the scanner; in the scanner
+- **Buttons in play** (Settings > VR, "Buttons in play"; F11 > Advanced > Controller layout): A, B, X, Y, the left and the right
+  trigger each have one job in play: Use, Grenade, Power, Reload / put weapons away, Hand scanner, Jump, Crouch, Fire, Shift or
+  Nothing. Defaults: **A Use, B Grenade, X Reload, Y Hand scanner, left trigger Shift, right trigger Fire**. Two buttons may do
+  the same job. Only in play with the face buttons as printed (not in menus, conversations, build mode, seats, the pilot's seat,
+  on ladders; with the hand scanner up only a button set to the hand scanner, to close it, or to Shift works). The triggers keep
+  their own jobs where they apply (the left hand's weapon, the flashlight and scanner at your temples, the left grip's favorites
+  wheel and D-pad, a weapon you hold, guiding a thrown weapon). With "Level view" off, Y jumps and B crouches when no button is set
+  to Jump or Crouch. With a button set to Shift, X and Y are sent at once in play and in the hand scanner (no wait for the X + Y
+  shift there; it still works in menus).
+- Each press keeps the job it started with until you let go (a binding changed meanwhile, or a menu opening, does not turn it
+  into another): a trigger pulled before the left grip is squeezed stays its binding's, so squeeze the left grip first for the
+  favorites wheel or the D-pad combo.
+- **In play** (on foot in first person, with "Level view" on) **B is the grenade (or your power) and Y the hand scanner** by
+  default: the right stick jumps and crouches instead. Each press keeps the job it started with until you let go. Y also closes the scanner; in the scanner
   B is its back. A B pressed within half a second after you back out of a menu, a conversation, build mode or the scanner, or
   while you climb, readies no grenade (let go and press again). Menus, conversations, build mode, seats, ladders and third
   person keep the letters' own jobs. The old layout is left as it was.
-- The left trigger sends nothing to the game in play. It has its own jobs (the left-hand weapon, the favorites wheel, the
-  flashlight).
+- The left trigger is the **shift** in play by default (held: right A = the Data menu, left Y = LB (the hand scanner on or off),
+  the right trigger = RB, the right stick = the D-pad). Y pressed while it is held is LB for that whole press, also if you let go
+  of the left trigger first. The shift works with the hand scanner up too: left trigger + right trigger = RB (held while pulled),
+  left trigger + Y closes the scanner; the scanner's other buttons are as before (B its back). It keeps its own jobs (the left-hand
+  weapon, the favorites wheel, the flashlight) where they apply.
 - **The thumbrests send nothing by default.** Settings > VR > "Thumbrests as LB/RB" turns them on. Without them: the hand
   scanner is the right trigger at your right temple, a grenade comes from behind your right shoulder, your power is the
   palm push, and a menu's tabs are clicked with the pointer (in character creation, the star map and build mode the grips
@@ -89,8 +105,8 @@ you changed the game's bindings, that column changes too.
 - The thumbrests never send LB and RB at the same time, because together they are your power. If one is already down, the
   other waits until it is let go.
 - **The shift:** press left **X** and **Y** together (the second within about 0.1 s of the first) and keep them held. X and Y
-  themselves are not sent then (no reload, no jump; in the old face-button layout, no B or X). A lone X or Y reaches the game about 0.1 s late, for as long as you
-  held it, so holding X still puts your weapon away. The shift works in play and in menus, not in the mod's F11 menu. While
+  themselves are not sent then (no reload, no jump; in the old face-button layout, no B or X). A lone X or Y reaches the game about 0.1 s late (in menus, or in play when no button is set to
+  Shift: by default none waits in play), for as long as you held it, so holding X still puts your weapon away. The shift works in play and in menus, not in the mod's F11 menu. While
   it is held, the right stick turns nothing; after letting go, the stick works again once it is back in the middle. The
   shift's D-pad works in play too, also with the favorites wheel on.
 - While the shift is held the right **B** does nothing (it is not sent until you let it go), and the triggers are LB and RB
@@ -280,6 +296,7 @@ A copy of the grenade shows in your hand while you hold it. It cannot be picked 
 | - | - |
 | Touch the left thumbrest ("Thumbrests as LB/RB" on only) | Hand scanner on or off (LB tap). It does nothing while the left grip is squeezed |
 | Right hand beside your right temple, pull the right trigger | Hand scanner on or off |
+| Left **Y** (by default), or left **Y** while the left trigger (the shift) is held | Hand scanner on or off (LB tap) |
 | Left hand beside your left temple, pull the left trigger | Flashlight on or off. No helmet needed |
 
 **In the hand scanner:**
@@ -288,6 +305,8 @@ A copy of the grenade shows in your hand while you hold it. It cannot be picked 
 | - | - |
 | Left grip | LB: closes the scanner |
 | Right grip | RB: the surface map |
+| Left trigger (the shift) held + right trigger | RB while pulled: the surface map |
+| Left trigger (the shift) held + left **Y** | LB: closes the scanner |
 | Right thumbrest | Nothing (its RB would open the surface map by accident) |
 
 The trigger used at a temple does not also fire or aim. It is kept from the game until you let go.
@@ -346,7 +365,9 @@ Menus show on a panel that stays where it was put. Recenter (the mod's or your h
 | Left grip + left trigger + left thumbstick | D-pad |
 
 - The hints at the bottom name the buttons as printed on your controllers.
-- In menus a lone X or Y (drop, favorite...) also waits about 0.1 s for the shift, as in play.
+- In menus a lone X or Y (drop, favorite...) waits about 0.1 s for the X + Y shift (in play only when no button is set to Shift).
+  With the left trigger as the shift (the default), left trigger + right A opens the Data menu in play; inside the Data menu (a
+  menu) the pause menu is X + Y + A (or the menu button).
 - While you point, the sticks, triggers and thumbrests are kept from the game, so a resting thumb does not switch tabs.
 - A thumbrest touch that starts within half a second after a menu, a conversation, build mode or the hand scanner closes
   is not LB or RB. Lift the thumb and touch again. (Backing out with right **B** brings your right thumb back to its rest,
@@ -355,9 +376,18 @@ Menus show on a panel that stays where it was put. Recenter (the mod's or your h
 - In the game's favorites menu the left thumbstick alone moves through the slots. A fresh trigger pull picks the selected
   favorite: the right trigger for the right hand, the left trigger for a melee weapon in the left hand.
 - **The VR tab:** Pause > Settings > VR has the main VR settings: recentring, eye mode, mono in menus, sharpness, the body,
-  turning, left-handed, target with your hand, the gun sight, face buttons, vibration, the HUD's size and climbing.
+  turning, left-handed, target with your hand, the gun sight, scopes, face buttons, vibration, the HUD's size and climbing.
 - **Gun sight** (Settings > VR, Laser by default): Laser is the red beam from your gun and its dot where your shots go; Dot
   only is just the dot; Off shows nothing (use the game's own crosshair: Settings > Interface > Crosshair).
+- **Scopes** (Settings > VR, on by default): aim down a scoped gun's sights with the right grip, then bring the scope's
+  line to your dominant eye (F11 > Advanced > HUD and the aim's look > Dominant eye: Right by default), within about 5 cm
+  of it (once you look through it, it stays until 8 cm). That eye sees through the scope: a round eyepiece with black
+  around it, magnified, and a crosshair exactly where your shots land at every distance; your other eye keeps its own view,
+  and the gun sight's dot and laser are hidden meanwhile. In full stereo with the right eye dominant
+  it is a real view through the scope; in mono, or with the left eye dominant, a magnified part of the picture. Not with the
+  eyes taking turns yet (the game's own overlay then). The game's flat scope overlay is not shown. Off: the game's overlay
+  as before. More in F11 > Advanced > Aiming, powers and grenades (eyepiece size, eye box, the magnification used when the
+  game's zoom is not known, the scope's height above the barrel when the gun's scope part is not found).
 - **Mono in menus** (Settings > VR, off by default): menus stay in stereo when you play in stereo (more video memory and
   fewer fps in menus; a menu opened with video memory nearly full is still shown in mono). On: menus show one picture for
   both eyes, which is lighter. Turned off, it counts from the next menu.
@@ -609,6 +639,7 @@ remap. Not tested yet.
 
 - The gestures that use left X and Y on Touch (two quick presses of X put the left weapon away; X held puts your weapons away)
   are on the right controller's X on the Frame.
+- A trigger set to Shift does nothing here either (no shift on these controllers).
 - The shift is off with these controllers (X and Y are next to A under one thumb): X and Y are sent at once, and Menu and View
   are their own buttons.
 
@@ -647,14 +678,20 @@ here too".)
 | Snap angle | 45 degrees | 15 to 90 degrees, in steps of 5 |
 | Smooth turn speed | 1.0 | 1 is the game's own look speed |
 | Level view | On | The right stick's up / down does not tilt your view on foot |
+| Body height / Body forward / back (Settings > VR) | -7 cm / -5 cm | Moves your body down or up, back or forward against your head (each -15 to +10 cm, in whole cm). Your view, your hands and the gun stay where they are, and so do the zones placed from your head (the grenade behind your shoulder, the temples, the mouth, the bag); the arms reach your hands from the new shoulders. Lowered, the knees bend to keep the feet on the ground |
+| Hide upper neck (Settings > VR) | On | The upper half of your body's neck is not drawn, as its head is not, so no neck sits under your view. The base of the neck and a suit's collar stay |
 | Thumbstick dead zone | 0.15 | How far a stick moves before it counts |
 | Motion controls idle time (s) | 30 s | No button pressed this long: the controllers count as idle |
 | Face buttons as printed | On | Off: the old layout (see above) |
 | Thumbrests as LB/RB | Off | On: the left thumbrest's touch taps LB (the hand scanner), the right one's rest holds RB (a grenade), in menus their tabs (never both at once). The Steam Frame's bumpers and the Index trackpad presses are LB and RB either way |
-| B in play | Grenade | Grenade: in play B readies a grenade in your hand (shown while no weapon is out) and throws it with your swing as you let go. Power: B uses your power (LB + RB tapped, as the palm push; aimed with your hand when no weapon is out). Menus unchanged |
+| Buttons in play | A Use, B Grenade, X Reload, Y Hand scanner, left trigger Shift, right trigger Fire | Each button's job in play (Use, Grenade, Power, Reload, Hand scanner, Jump, Crouch, Fire, Shift, Nothing). Menus unchanged |
 | Alternative joy layout | Off | See above |
 | Left-handed (Swap Controller Inputs) | Off | See above |
 | Include AER in the eye-mode button | Off | On: the eye-mode button cycles stereo, mono and AER |
+| Field of view limit (Settings > VR) | Off | Lower: each edge of the view drawn that share of the way out (black beyond), each eye's picture smaller with it: more fps |
+| Square pixels (F11 > Advanced > The view's framing) | On | Each eye's picture shaped like its view, as many pixels as the headset recommends. Off: the headset's recommended shape |
+| Parallel views (F11 > Advanced > The view's framing) | On | Canted headsets (older Pimax with Parallel Projections off, StarVR, WMR) drawn with both eyes facing straight ahead, so the eyes line up |
+| HUD size / HUD depth | 40% / 150 | As on a Quest 3's picture: the same size (about 58 degrees) and depth (about 0.31 m for eyes 63.5 mm apart) on every headset |
 | Flashlight and scanner at your temples | On | The left temple: the flashlight; the right: the hand scanner |
 | The grips as LB and RB in the scanner | On | Also the star map, build mode and character creation. Off: the grips grab as usual there |
 | Impact melee / Hit the moment a swing connects | On / On | Swing to hit; swing speed 2.2 m/s |

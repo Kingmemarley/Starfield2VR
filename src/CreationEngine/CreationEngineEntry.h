@@ -79,6 +79,18 @@ private:
     const ModToggle::Ptr m_thumbrests_as_shoulders{ ModToggle::create(generate_name("ThumbrestsAsShoulders"), false) };
     // (fix211) "B in play": the grenade (off, the default) or your power (on) (GameFlow::gStore.internalSettings.bButtonPower).
     const ModToggle::Ptr m_b_button_power{ ModToggle::create(generate_name("BButtonPower"), false) };
+    // (fix215) The buttons in play (GameFlow::gStore.internalSettings.buttonBind, GameFlow::PlayAction): A, B, X, Y, the left and right
+    // triggers. (fix215) The mark that B's saved "Power" (fix211's BButtonPower) was carried into B's binding once.
+    inline static const std::vector<std::string> s_play_actions{
+        "Use", "Grenade", "Power", "Reload / put weapons away", "Hand scanner", "Jump", "Crouch", "Fire", "Shift", "Nothing",
+    };
+    const ModCombo::Ptr m_bind_a{ ModCombo::create(generate_name("BindA"), s_play_actions, 0) };
+    const ModCombo::Ptr m_bind_b{ ModCombo::create(generate_name("BindB"), s_play_actions, 1) };
+    const ModCombo::Ptr m_bind_x{ ModCombo::create(generate_name("BindX"), s_play_actions, 3) };
+    const ModCombo::Ptr m_bind_y{ ModCombo::create(generate_name("BindY"), s_play_actions, 4) };
+    const ModCombo::Ptr m_bind_lt{ ModCombo::create(generate_name("BindLeftTrigger"), s_play_actions, 8) };
+    const ModCombo::Ptr m_bind_rt{ ModCombo::create(generate_name("BindRightTrigger"), s_play_actions, 7) };
+    const ModToggle::Ptr m_fix215_bindings{ ModToggle::create(generate_name("Fix215Bindings"), false) };
     // Shown body (ported from SFVR): third-person body in first person, arms on the controllers, gun in the hand.
     const ModToggle::Ptr m_show_body{ ModToggle::create(generate_name("ShowBody"), true) };
     const ModToggle::Ptr m_aim_with_gun_hand{ ModToggle::create(generate_name("AimWithGunHand"), true) };
@@ -94,6 +106,13 @@ private:
     const ModToggle::Ptr m_desktop_window_on_main_menu{ ModToggle::create(generate_name("DesktopWindowOnMainMenu"), true) };
     const ModToggle::Ptr m_real_crouch{ ModToggle::create(generate_name("RealCrouch"), false) };
     const ModToggle::Ptr m_crouch_view{ ModToggle::create(generate_name("CrouchLowersView"), true) };
+    // (fix216) The shown body moved against your head by hand, centimetres (GameFlow::gStore.internalSettings.bodyHeightCm, bodyForwardCm):
+    // below 0 lower / further back; by default 7 cm lower and 5 cm further back. 0: the placement before fix216. (fix216) And the upper
+    // neck drawn at no size, as the head is (GameFlow::gStore.internalSettings.hideUpperNeck). At most 15 cm lower or back: further, the
+    // arms would be stretched a third or more past their length for a full reach forward or up.
+    const ModSlider::Ptr m_body_height{ ModSlider::create(generate_name("BodyHeightCm"), -15.0, 10.0, -7.0) };
+    const ModSlider::Ptr m_body_forward{ ModSlider::create(generate_name("BodyForwardCm"), -15.0, 10.0, -5.0) };
+    const ModToggle::Ptr m_hide_upper_neck{ ModToggle::create(generate_name("HideUpperNeck"), true) };
     // (fix195) Weapon steadiness (GameFlow::gStore.internalSettings: tieViewToBody, lockGunGrip, virtualStock).
     const ModToggle::Ptr m_tie_view_to_body{ ModToggle::create(generate_name("TieViewToBody"), true) };
     const ModToggle::Ptr m_lock_gun_grip{ ModToggle::create(generate_name("LockGunGrip"), true) };
@@ -151,6 +170,12 @@ private:
     const ModSlider::Ptr m_gun_sight_distance{ ModSlider::create(generate_name("GunSightDistance"), 3.0, 60.0, 15.0) };
     const ModToggle::Ptr m_gun_laser{ ModToggle::create(generate_name("GunLaser"), true) };
     const ModSlider::Ptr m_gun_laser_beam{ ModSlider::create(generate_name("GunLaserBeamLength"), 0.05, 2.0, 0.30) };
+    // (fix213) Scopes looked through with your eye (ScopeView, GameFlow::gStore.internalSettings.scopes...).
+    const ModToggle::Ptr m_scopes{ ModToggle::create(generate_name("Scopes"), true) };
+    const ModSlider::Ptr m_scope_magnification{ ModSlider::create(generate_name("ScopeMagnification"), 1.5, 12.0, 4.0) };
+    const ModSlider::Ptr m_scope_eyepiece{ ModSlider::create(generate_name("ScopeEyepieceDegrees"), 10.0, 60.0, 30.0) };
+    const ModSlider::Ptr m_scope_eye_box{ ModSlider::create(generate_name("ScopeEyeBoxCm"), 5.0, 10.0, 5.0) }; // (fix217: 5-10 cm, 5 by default)
+    const ModSlider::Ptr m_scope_height{ ModSlider::create(generate_name("ScopeHeightCm"), 2.0, 12.0, 5.0) };
     const ModToggle::Ptr m_temple_gestures{ ModToggle::create(generate_name("TempleGestures"), true) };
     const ModToggle::Ptr m_scanner_plain{ ModToggle::create(generate_name("ScannerPlain"), true) };
     const ModToggle::Ptr m_level_view_menus{ ModToggle::create(generate_name("LevelViewInWorldMenus"), true) };
@@ -225,8 +250,10 @@ private:
     void apply_comfort_settings();
     // (fix205) The thumbrests as LB and RB, from its toggle, logged (`where`: the menu it was changed in).
     void apply_thumbrests(const char* where);
-    // (fix211) "B in play" (grenade or power), from its toggle, logged (`where`: the menu it was changed in).
-    void apply_b_button(const char* where);
+    // (fix215) The buttons in play from their combos (GameFlow's buttonBind), logged (`where`: the menu changed in, or the load).
+    void apply_bindings(const char* where);
+    // (fix215) The six combos drawn in the F11 menu (its main tab, Advanced > Controller layout), applied when one changes.
+    void draw_bindings(const char* where);
     // (fix186) The rows of the VR tab in the game's Settings (VrSettingsTab.h), bound to the settings above.
     void set_vr_tab_rows();
     // (fix196) The settings' log lines after a change in the F11 menu; the interface parts list (Debug).
@@ -235,15 +262,15 @@ private:
     void draw_ui_parts_list();
 
 
-    ValueList m_options{*m_dominant_eye, *m_head_tracking_multiplier, *m_head_tracking_type, *m_taa_anf_nvidia_fix, *m_disable_zoom, *m_hud_scale, *m_hud_perspective, *m_alternative_joy_layout, *m_face_buttons_as_printed, *m_thumbrests_as_shoulders, *m_b_button_power, *m_decoupled_pitch, *m_pawn_control_rotation, *m_sights_on_dominant_eye, *m_hud_on_optical_center, *m_weapon_stereo_depth, *m_gun_follows_controller, *m_gun_pitch_offset, *m_gun_yaw_offset, *m_gun_forward_offset, *m_gun_up_offset, *m_gun_head_reference, *m_recenter_after_loading, *m_detail_boost, *m_keep_gun_transform, *m_gun_reapply_before_animation, *m_force_full_detail, *m_first_person_eye_lens,
+    ValueList m_options{*m_dominant_eye, *m_head_tracking_multiplier, *m_head_tracking_type, *m_taa_anf_nvidia_fix, *m_disable_zoom, *m_hud_scale, *m_hud_perspective, *m_alternative_joy_layout, *m_face_buttons_as_printed, *m_thumbrests_as_shoulders, *m_b_button_power, *m_bind_a, *m_bind_b, *m_bind_x, *m_bind_y, *m_bind_lt, *m_bind_rt, *m_fix215_bindings, *m_decoupled_pitch, *m_pawn_control_rotation, *m_sights_on_dominant_eye, *m_hud_on_optical_center, *m_weapon_stereo_depth, *m_gun_follows_controller, *m_gun_pitch_offset, *m_gun_yaw_offset, *m_gun_forward_offset, *m_gun_up_offset, *m_gun_head_reference, *m_recenter_after_loading, *m_detail_boost, *m_keep_gun_transform, *m_gun_reapply_before_animation, *m_force_full_detail, *m_first_person_eye_lens,
         *m_show_body, *m_aim_with_gun_hand, *m_shoot_from_muzzle, *m_match_body_height, *m_body_lean, *m_body_facing, *m_support_hand, *m_finger_poses,
         *m_walking_legs, *m_body_tracking, *m_hand_tracking, *m_desktop_window_on_main_menu,
-        *m_real_crouch, *m_crouch_view, *m_tie_view_to_body, *m_lock_gun_grip, *m_virtual_stock, *m_seat_view_at_eyes,
+        *m_real_crouch, *m_crouch_view, *m_body_height, *m_body_forward, *m_hide_upper_neck, *m_tie_view_to_body, *m_lock_gun_grip, *m_virtual_stock, *m_seat_view_at_eyes,
         *m_turn_mode, *m_snap_turn_degrees, *m_smooth_turn_speed, *m_level_view, *m_haptics, *m_haptic_strength,
         *m_haptic_game_rumble, *m_hand_interact, *m_hand_reach, *m_target_with_hand, *m_fix210_defaults, *m_impact_melee, *m_melee_swing_speed, *m_melee_instant_hits, *m_melee_throw, *m_hand_grab,
         *m_grip_grab, *m_grab_stiffness, *m_grab_align, *m_two_hand_hold, *m_one_in_each_hand, *m_grab_in_hand, *m_grab_ignores_you, *m_gravity_gloves, *m_pull_range,
         *m_glove_marker, *m_glove_highlight, *m_glove_frozen, *m_glove_highlight_fill, *m_glove_aim_line, *m_mouth_eat, *m_bag_stash, *m_auto_equip_weapons,
-        *m_gun_sight, *m_gun_sight_distance, *m_gun_laser, *m_gun_laser_beam, *m_temple_gestures, *m_scanner_plain, *m_level_view_menus, *m_workbench_first_person, *m_ladder_first_person, *m_climbing, *m_climb_pull, *m_dialogue_pointer, *m_dialogue_touch, *m_dialogue_panel, *m_dialogue_touch_press, *m_dialogue_turn, *m_scanner_grips, *m_build_console, *m_messages_block, *m_menu_stick_navigate, *m_conversation_distance, *m_trade_stick_tabs, *m_dual_wield, *m_favorites_wheel, *m_left_weapon_form, *m_left_weapon_mods, *m_stray_copies, *m_push_powers, *m_push_power_speed,
+        *m_gun_sight, *m_gun_sight_distance, *m_gun_laser, *m_gun_laser_beam, *m_scopes, *m_scope_magnification, *m_scope_eyepiece, *m_scope_eye_box, *m_scope_height, *m_temple_gestures, *m_scanner_plain, *m_level_view_menus, *m_workbench_first_person, *m_ladder_first_person, *m_climbing, *m_climb_pull, *m_dialogue_pointer, *m_dialogue_touch, *m_dialogue_panel, *m_dialogue_touch_press, *m_dialogue_turn, *m_scanner_grips, *m_build_console, *m_messages_block, *m_menu_stick_navigate, *m_conversation_distance, *m_trade_stick_tabs, *m_dual_wield, *m_favorites_wheel, *m_left_weapon_form, *m_left_weapon_mods, *m_stray_copies, *m_push_powers, *m_push_power_speed,
         *m_shoulder_grenade,
         *m_physical_probe, *m_grab_bodies, *m_body_grab_strength, *m_keep_held_down, *m_grab_knocks_down, *m_hold_people, *m_shove_people, *m_punch_knockdown,
         *m_knockdown_speed, *m_saber_block, *m_shove_anger, *m_spare_followers, *m_physics_code_scan };

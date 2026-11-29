@@ -9,6 +9,7 @@
 #include "Physical.h"
 #include "RenderPassIo.h"
 #include "RenderSteps.h"
+#include "ScopeView.h"
 #include "StereoView.h"
 #include "ViewHistory.h"
 #include "UiProbe.h"
@@ -807,6 +808,8 @@ uintptr_t CreationEngineRendererModule::setReflexMarkerInternal(uintptr_t rcx, u
         }
         // Head, hands and the aim rotation for this engine frame (the body and the camera use the same sample).
         tracking::Snapshot();
+        // (fix213) A scope looked through this frame: planned from the poses just taken, before the camera (and the right eye's) is placed.
+        ScopeView::Update();
         cameraModule->UpdateWorldCamera();
         // (Full stereo: the right eye's view made and kept as the world's, and whether it can be played now.)
         StereoView::OnFrameStart();

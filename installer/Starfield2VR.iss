@@ -25,7 +25,7 @@
 ; (/TYPE is Inno Setup's own parameter for setup types, so the install type is /INSTALLTYPE.)
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 #define AppName "Starfield2VR"
 #define AppPublisher "Kingmemarley"

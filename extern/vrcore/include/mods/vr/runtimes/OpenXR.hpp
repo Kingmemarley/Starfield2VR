@@ -263,6 +263,40 @@ public:
 
     float resolution_scale{1.0f};
     float clamped_scale() const; // resolution_scale, no bigger than the runtime's largest eye image allows (view_configs not empty)
+
+    // (fix214) The frame's shape. The game draws each eye with a centred (symmetric) frustum, wider than the lens on its short side, into
+    // a picture of the runtime's recommended size, which was made for the lens itself: its pixels then cover more of the view across than
+    // down (PSVR2 about 1.4 times), the HUD drawn in them stretched sideways. With square pixels on, the picture takes the drawn frustum's
+    // shape with the same number of pixels (the same cost); the field of view limit shrinks it with the view it leaves out. Set by
+    // VR::update_frustums on the game thread; get_width and get_height work the size out from them each time (frame_size).
+    std::atomic<float> frame_aspect{0.0f};    // the drawn frustum's width over its height (tangents); 0 while not known yet
+    std::atomic<float> frame_fov_share{1.0f}; // the field of view limit: each tangent's share kept (1 = the whole view)
+    std::atomic<bool>  frame_square{true};    // square pixels wanted
+    void frame_size(uint32_t& width, uint32_t& height) const;
+
+    // (fix214) Views turned from the head (canted displays: old Pimax 5K/8K/8KX with Parallel Projections off turn each eye 10 degrees
+    // outward, StarVR One 24, Windows Mixed Reality headsets a fraction of a degree). Parts of the mod draw both eyes of full stereo from
+    // one camera's turn, and the game shares some of each eye's drawing between the eyes, so the located views are made parallel here,
+    // as Pimax's own Parallel Projections does: each faces the head's way, from its own place, its field of view widened to cover its
+    // lens (shape_views). Everything after (the eyes' matrices, lenses, mono's frustum, the submitted poses) then follows. Set by VR
+    // from its settings each frame.
+    std::atomic<bool>  parallel_views{true};
+    std::atomic<float> simulate_cant_deg{0.0f}; // (a test: the located views turned outward by this, as a canted headset reports them)
+    // The views as the runtime gave them (view space; after the test's turn, before being made parallel), for the log; under pose_mtx.
+    std::array<XrView, 2> runtime_views{};
+    bool  runtime_views_valid{false};
+    float views_turn_deg{0.0f};       // the larger of the two views' turns from the head (degrees), as located
+    bool  views_made_parallel{false}; // this frame's views were made parallel
+    uint32_t views_parallel_refused{0}; // frames whose views could not be made parallel (a corner 90 degrees or more off the head's way)
+    // (fix214, the review) The last views made parallel (each eye's widened field of view, and its turn from the head as located then): a
+    // frame whose views come without a known turn, or cannot be widened, is drawn with them, never turned in one frame and parallel in the
+    // next (each change of shape would resize the window, and a turned picture submitted as parallel would be off).
+    std::array<XrFovf, 2>        last_wide{};
+    std::array<XrQuaternionf, 2> last_turn{};
+    bool                         have_last_wide{false};
+    bool  framing_self_checked{false};
+    bool  framing_self_check_failed{false}; // (the self-check came out wrong: views never made parallel this session)
+    void shape_views();
     // Mono (VR::is_mono): the frame being ended was drawn once from the middle of the head; both views are submitted from there.
     bool mono_views{false};
 

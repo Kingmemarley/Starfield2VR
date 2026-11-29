@@ -147,7 +147,8 @@ namespace BuildConsole
         {
             int      buffer[2]{ 0, 0 };
             uint32_t backbuffer[2]{ 0, 0 }; // (what the HUD's box is worked out from, with its scale)
-            float    hud_scale{ 0.0f };
+            float    hud_scale{ 0.0f };     // ((fix214) the HUD's box's share of the picture across, as in play: HudShares)
+            float    hud_scale_down{ 0.0f }; // ((fix214) and down)
             bool     ok{ false };
             int      box[2][4]{};      // [movie] left, top, width, height (the layer's pixels)
             float    scale[2]{};       // [movie] pixels per stage unit
@@ -398,7 +399,8 @@ namespace BuildConsole
         // worked out in play, CreationEngineCameraManager.)
         // ((fix178) block: the messages arranged below your view's middle (MessagesBlock): the notifications' part is then the whole block,
         // where it is in play, and the mission updates have none of their own.)
-        Layout MakeLayout(int buffer_w, int buffer_h, const uint32_t backbuffer[2], float hud_scale, const MessagesBlock::Plan* block)
+        // ((fix214) hud_scale, hud_down: the HUD's box's shares of the picture across and down, as worked out in play: HudShares.)
+        Layout MakeLayout(int buffer_w, int buffer_h, const uint32_t backbuffer[2], float hud_scale, float hud_down, const MessagesBlock::Plan* block)
         {
             Layout l{};
             l.buffer[0]     = buffer_w;
@@ -406,6 +408,7 @@ namespace BuildConsole
             l.backbuffer[0] = backbuffer[0];
             l.backbuffer[1] = backbuffer[1];
             l.hud_scale     = hud_scale;
+            l.hud_scale_down = hud_down;
             l.block         = block != nullptr;
             if (block != nullptr) {
                 for (int k = 0; k < 4; ++k) {
@@ -417,7 +420,7 @@ namespace BuildConsole
             const int   avail = buffer_h - wh;
             // The HUD's box in play, and how much smaller it must be here (the same shape).
             const int   play_w = std::min(static_cast<int>(static_cast<float>(backbuffer[0]) * hud_scale), buffer_w);
-            const int   play_h = std::min(static_cast<int>(static_cast<float>(backbuffer[1]) * hud_scale), buffer_h);
+            const int   play_h = std::min(static_cast<int>(static_cast<float>(backbuffer[1]) * hud_down), buffer_h);
             const float fit    = play_w > 0 && play_h > 0 ? std::min({ 1.0f, static_cast<float>(avail) / play_h, static_cast<float>(buffer_w) / play_w }) : 0.0f;
             if (buffer_w < 640 || wh <= 0 || avail <= 0 || !(fit >= kMessagesFitMin)) {
                 return l; // (not ok: a layer as wide as tall or wider, the flat screen's; or the HUD's box too big below it)
@@ -794,6 +797,9 @@ namespace BuildConsole
         const auto&    bb        = vr->get_backbuffer_size();
         const uint32_t backbuffer[2]{ bb[0], bb[1] };
         const float    hud_scale = GameFlow::gStore.hudSettings.hudScale;
+        // ((fix214) The HUD's box as it is in play: the setting as the same view on every headset.)
+        float hud_across = hud_scale, hud_down = hud_scale;
+        CreationEngineCameraManager::HudShares(hud_scale, hud_across, hud_down);
         const bool     enabled   = Enabled();
         // ((fix178) The messages arranged below your view's middle: the console's notifications' part follows it.)
         MessagesBlock::Plan block_plan{};
@@ -824,8 +830,9 @@ namespace BuildConsole
             }
             in_box = g_menu_in_box;
             if (enabled && (g_layout.buffer[0] != buffer_w || g_layout.buffer[1] != buffer_h || g_layout.backbuffer[0] != backbuffer[0] ||
-                               g_layout.backbuffer[1] != backbuffer[1] || g_layout.hud_scale != hud_scale || !SameBlock(g_layout, block, block_plan))) {
-                g_layout = MakeLayout(buffer_w, buffer_h, backbuffer, hud_scale, block ? &block_plan : nullptr);
+                               g_layout.backbuffer[1] != backbuffer[1] || std::abs(g_layout.hud_scale - hud_across) > 1e-3f ||
+                               std::abs(g_layout.hud_scale_down - hud_down) > 1e-3f || !SameBlock(g_layout, block, block_plan))) {
+                g_layout = MakeLayout(buffer_w, buffer_h, backbuffer, hud_across, hud_down, block ? &block_plan : nullptr);
                 made     = true;
             }
             l       = g_layout;

@@ -11,6 +11,9 @@ namespace GameFlow {
     {
         float hud_scale;
         int   perspective;
+        // (fix214) A menu's own share of the picture (the table getMenuSettings looks in): kept as it is. The HUD's own (the setting) is
+        // turned into the same view on every headset (CreationEngineCameraManager::HudShares).
+        bool  own_scale{ false };
     };
     struct State
     {
@@ -132,6 +135,11 @@ namespace GameFlow {
     // (fix203) Character creation (Interface/ChargenMenu.swf) set up within this long: a full-screen menu shown opaque on the panel (its own
     // 16:9 box), the grips LB and RB there (HandActions::GripsAreShoulders), the soft light round the panel instead of the world as it was.
     bool isChargenShown(int withinMs = 300);
+    // (fix213) The game's scope overlay (Interface/ScopeMenu.swf: drawn in the HUD layer while aiming down a scope) set up within this long.
+    bool isScopeMenuShown(int withinMs = 300);
+    bool isScopeMovieHash(uint32_t hash);
+    // (fix213) The interface movies set up so far this second (their names, for the log; "none").
+    std::string moviesDrawnNow();
     // (fix157) The favorites menu (Interface/FavoritesMenu.swf, drawn in the HUD layer: not a menu by the count) drawn within the last 0.3 s.
     bool isFavoritesShown();
     // (fix175) Build mode (Interface/WorkshopMenu.swf: ship decorating, outpost building; a HUD-like screen, not a menu by the count, the world

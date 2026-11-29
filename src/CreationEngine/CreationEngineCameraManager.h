@@ -119,7 +119,26 @@ public:
     void onScaleformMovieSetProjectionMatrix3D(uintptr_t* pInt, Matrix4x4f& mat);
     void onCalcNiFrustum(RE::NiCamera* pCamera, float fov, float aspectRatio, float nearz, float farz, char lodAdjust);
 
+    // (fix214) The HUD's size and depth the same on every headset. The HUD size and HUD depth settings keep their meaning as on the
+    // reference picture (a Quest 3's over Virtual Desktop: 1996 pixels across a view 2.752 tangents wide, 2.856 high, the eyes 63.5 mm
+    // apart): HUDScale is the share of that picture's view the HUD's box takes, HUDPerspective the pixels one eye's HUD is moved there.
+    // On any headset they are turned into the same angles in this picture (the same size, and for the same person the same depth).
+    // The reference picture: its view's width and height (tangents), its pixels across, the eyes' distance apart (metres).
+    static constexpr float kHudRefTanW   = 2.752f;
+    static constexpr float kHudRefTanH   = 2.856f;
+    static constexpr float kHudRefPixels = 1996.0f;
+    static constexpr float kHudRefIpd    = 0.0635f;
+    // The frustum of the picture the interface is drawn into now (full stereo: the right eye's; else this frame's eye's, or mono's).
+    static Vector4f HudFrustum();
+    // The HUD's box for a reference share: the share of this picture across and down.
+    static void HudShares(float reference_share, float& across, float& down);
+    // A reference shift in pixels as this picture's pixels (buffer_w pixels across).
+    static float HudShiftPixels(float reference_px, int buffer_w);
+
     [[nodiscard]] float get_fov_adjustment() const;
+    // (fix213) The game's own zoom as it last asked for the world camera's lens (degrees: the field of view it asked for less its usual
+    // one; below 0 while it zooms, as aiming down sights does), whatever the mod shows. ScopeView takes a scope's magnification from it.
+    [[nodiscard]] float game_zoom_degrees() const { return m_fov_adjust; }
 
 private:
     CreationEngineCameraManager()  = default;

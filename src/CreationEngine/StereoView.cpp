@@ -20,6 +20,7 @@
 #include "CreationEngineSingletonManager.h"
 #include "NiMath.h"
 #include "body/BodyIK.h"
+#include "ScopeView.h"
 #include "memory/GameCode.h"
 #include "memory/ScanHelper.h"
 #include <CreationEngine/models/GameFlow.h>
@@ -27,6 +28,7 @@
 #include <RE/M/Main.h>
 #include <RE/N/NiCamera.h>
 #include <mods/VR.hpp>
+#include <mods/vr/ScopeSight.hpp>
 #include <nvidia/UpscalerAfrNvidiaModule.h>
 
 namespace StereoView
@@ -188,6 +190,13 @@ namespace StereoView
         glm::vec3             g_delta{ 0.0f };
         uint32_t              g_delta_frame{ 0 };
         bool                  g_delta_valid{ false };
+        // (fix213) The scope's camera for a frame (the scoped eye), under g_delta_mtx: its offset from the left eye's camera (as the
+        // eyes' offset); whether the last frame placed was the scope's (a camera cut where it starts and ends).
+        glm::vec3             g_scope_offset{ 0.0f };
+        glm::mat3             g_scope_turn{ 1.0f };
+        uint32_t              g_scope_frame{ 0 };
+        bool                  g_scope_valid{ false };
+        bool                  g_scope_was{ false };
         // Frames in a row a full stereo frame went without the right eye's view: full stereo let go for a while after many.
         std::atomic<int>      g_misses_in_row{ 0 };
         std::atomic<int64_t>  g_rest_until_ms{ 0 };
@@ -594,13 +603,64 @@ namespace StereoView
                 return false;
             }
             glm::vec3 delta{ 0.0f };
+            // (fix213) The scoped eye: the scope's camera for this frame (never in space: the galaxy camera's frame of reference), with its
+            // plan (lens and eyepiece), and the eyepiece drawable; else the right eye as always.
+            bool                 scope_wanted = false;
+            glm::vec3            scope_offset{ 0.0f };
+            glm::mat3            scope_turn{ 1.0f };
+            ScopeView::ScopedEye scoped{};
             {
                 std::scoped_lock _{ g_delta_mtx };
                 // (This frame's offset only: the camera's update may not have run this frame.)
                 if (!g_delta_valid || g_delta_frame != frame) {
                     return false;
                 }
-                delta = g_delta;
+                delta        = g_delta;
+                scope_wanted = g_scope_valid && g_scope_frame == frame;
+                scope_offset = g_scope_offset;
+                scope_turn   = g_scope_turn;
+            }
+            const char* scope_why = nullptr;
+            if (scope_wanted && space) {
+                scope_why = "in space (the galaxy camera)";
+            } else if (scope_wanted && !ScopeView::ScopedEyeFor(frame, scoped)) {
+                scope_why = "its plan for this frame not there";
+            } else if (scope_wanted && !vrmod::ScopeSight::get().ready()) {
+                scope_why = "the eyepiece cannot be drawn";
+            }
+            // (Its turn a rotation, of less than 70 degrees from the eye's: the gun's line is never that far from where your head faces
+            // when your eye is behind it.)
+            const auto turn_ok = [](const glm::mat3& t) {
+                const float det   = glm::determinant(t);
+                const float trace = t[0][0] + t[1][1] + t[2][2];
+                return std::isfinite(det) && std::abs(det - 1.0f) < 0.02f && std::abs(glm::length(t[0]) - 1.0f) < 0.01f &&
+                       std::abs(glm::length(t[1]) - 1.0f) < 0.01f && std::abs(glm::dot(t[0], t[1])) < 0.01f &&
+                       (trace - 1.0f) * 0.5f > std::cos(glm::radians(70.0f));
+            };
+            bool scope = scope_wanted && scope_why == nullptr && std::isfinite(scope_offset.x) && std::isfinite(scope_offset.y) &&
+                         std::isfinite(scope_offset.z) && glm::length(scope_offset) < 3.0f && turn_ok(scope_turn) &&
+                         std::isfinite(scoped.lens_scale[0]) && std::isfinite(scoped.lens_scale[1]) && scoped.lens_scale[0] > 0.1f &&
+                         scoped.lens_scale[1] > 0.1f;
+            if (scope_wanted && !scope && scope_why == nullptr) {
+                scope_why = "its place, turn or lens not sensible";
+            }
+            // (fix213, the review) The frame's eyepiece first: the right eye's view is never narrowed without it (its numbers refused:
+            // the right eye as always).
+            if (scope) {
+                vrmod::ScopeSight::Eyepiece eyepiece{};
+                eyepiece.centre[0] = scoped.centre[0];
+                eyepiece.centre[1] = scoped.centre[1];
+                eyepiece.radius    = scoped.radius;
+                eyepiece.point[0]  = scoped.point[0];
+                eyepiece.point[1]  = scoped.point[1];
+                eyepiece.reticle   = scoped.reticle;
+                if (!vrmod::ScopeSight::get().set_scope_picture(frame, eyepiece, scoped.magnification)) {
+                    scope     = false;
+                    scope_why = "its eyepiece refused";
+                }
+            }
+            if (scope) {
+                delta = scope_offset;
             }
             // The offset in the world (the world camera's parent's space turned and scaled into it), then in the world camera's own axes.
             glm::vec3 d = delta;
@@ -624,9 +684,12 @@ namespace StereoView
             const glm::mat3 source_axes = NiMath::to_glm(place.rotate);
             const float     source_scale = place.scale != 0.0f ? place.scale : 1.0f;
             const glm::vec3 moved       = source_axes * in_camera * source_scale;
-            g_eyes_apart = glm::length(moved);
-            // (fix148) For the gun laser's beam drawn into the right eye's picture (its camera from the left eye's).
-            VR::get()->m_stereo_eyes_apart.store(g_eyes_apart, std::memory_order_relaxed);
+            // (fix213: not the scope's camera's distance: the eyes' is kept for the frames around it.)
+            if (!scope) {
+                g_eyes_apart = glm::length(moved);
+                // (fix148) For the gun laser's beam drawn into the right eye's picture (its camera from the left eye's).
+                VR::get()->m_stereo_eyes_apart.store(g_eyes_apart, std::memory_order_relaxed);
+            }
             if (space) {
                 // (For the log: the galaxy camera against the world camera, how much that turned between frames (a frame behind shows as
                 // turns while the head turns), and their scales.)
@@ -645,6 +708,11 @@ namespace StereoView
             place.translate.x += moved.x;
             place.translate.y += moved.y;
             place.translate.z += moved.z;
+            // (fix213) The scope's camera turned from the left eye's as the camera manager worked it out (toward where the shots land,
+            // level with your head): its lens is then centred on that point.
+            if (scope) {
+                NiMath::from_glm(source_axes * scope_turn, place.rotate);
+            }
             auto* cam  = static_cast<RE::NiCamera*>(camera);
             cam->local = place;
             WriteBytes(reinterpret_cast<uintptr_t>(camera) + kOffsetMatrix, reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(source_camera) + kOffsetMatrix), 64);
@@ -675,18 +743,41 @@ namespace StereoView
                 if (!(lens.right > lens.left && lens.top > lens.bottom)) {
                     return false;
                 }
-                WriteBytes(reinterpret_cast<uintptr_t>(camera) + kLensStart, &lens, 16);
                 g_right_lens = lens;
+                // (fix213) The scoped eye: the right eye's lens narrowed by the magnification about where the eye sees the shots land (the
+                // scope's camera looks right at that point): each pixel of the right eye's picture then shows the scope's view of what lies
+                // that way from the point, magnified. Its edges scaled by how the eye's view stretches there (ScopedEye::lens_scale), so the
+                // magnification is the same across and up and down.
+                if (scope) {
+                    const float m = std::max(scoped.magnification, 1.0f);
+                    lens.left   = (lens.left - scoped.point[0]) * scoped.lens_scale[0] / m;
+                    lens.right  = (lens.right - scoped.point[0]) * scoped.lens_scale[0] / m;
+                    lens.top    = (lens.top - scoped.point[1]) * scoped.lens_scale[1] / m;
+                    lens.bottom = (lens.bottom - scoped.point[1]) * scoped.lens_scale[1] / m;
+                    if (!(lens.right > lens.left && lens.top > lens.bottom)) {
+                        return false; // (never: its numbers checked; the view then not listed this frame)
+                    }
+                }
+                WriteBytes(reinterpret_cast<uintptr_t>(camera) + kLensStart, &lens, 16);
             }
             // (The first frame after one without the right eye's view: its camera marked as cut (NiCamera +0x210, read by its world
             // update at 0x142BE91AC, cleared at 0x142BE9207), so the game starts its histories over rather than reading pictures from
             // before the gap, fix136's review.)
-            if (const uint32_t d = frame - g_last_placed; d != 1 && d != 0) { // (not a second placing in the same frame either)
+            // (fix213: also the first frame drawn from the scope and the first after it: the right eye's histories (DLSS's too) start over
+            // rather than blending the eye's view with the scope's.)
+            if (const uint32_t d = frame - g_last_placed; (d != 1 && d != 0) || scope != g_scope_was) { // (not a second placing in the same frame either)
                 const uint8_t cut = 1;
                 WriteBytes(reinterpret_cast<uintptr_t>(camera) + kCameraCut, &cut, 1);
             }
             g_last_placed = frame;
-            return CallUpdate(camera);
+            g_scope_was   = scope;
+            const bool updated = CallUpdate(camera);
+            // (fix213) The frame's eyepiece was set above, before the lens was narrowed. (Its camera's update failed: the view is not
+            // listed this frame, and the eyepiece's record is never used.)
+            if (scope_wanted) {
+                ScopeView::NotePlaced(frame, scope && updated, scope ? (updated ? nullptr : "its camera's update failed") : scope_why);
+            }
+            return updated;
         }
 
         void Skip(const char* why)
@@ -1162,6 +1253,15 @@ namespace StereoView
         g_delta       = right_minus_left;
         g_delta_frame = frame;
         g_delta_valid = true;
+    }
+
+    void SetScopeCamera(const glm::vec3& offset, const glm::mat3& turn, uint32_t frame)
+    {
+        std::scoped_lock _{ g_delta_mtx };
+        g_scope_offset = offset;
+        g_scope_turn   = turn;
+        g_scope_frame  = frame;
+        g_scope_valid  = true;
     }
 
     bool IsEyeView(uint32_t handle)

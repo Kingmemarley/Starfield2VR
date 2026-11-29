@@ -18,6 +18,7 @@
 #include "BuildConsole.h"
 #include "MessagesBlock.h"
 #include "SeatView.h"
+#include "ScopeView.h"
 #include <CreationEngine/memory/offsets.h>
 #include <CreationEngine/models/GameFlow.h>
 #include <CreationEngine/models/ModSettingsStore.h>
@@ -485,6 +486,45 @@ namespace {
     }
 }
 
+// (fix214) The HUD's size and depth the same on every headset (the reference picture: CreationEngineCameraManager.h).
+Vector4f CreationEngineCameraManager::HudFrustum() {
+    static auto vr = VR::get();
+    const bool  native    = vr->is_native();
+    const int   eye_index = native ? 1 : vr->get_current_render_eye() == VRRuntime::Eye::LEFT ? 0 : 1;
+    std::shared_lock _{vr->get_runtime()->eyes_mtx};
+    return native ? vr->get_runtime()->eye_frustums[1] : vr->get_runtime()->frustums[eye_index];
+}
+
+void CreationEngineCameraManager::HudShares(float reference_share, float& across, float& down) {
+    across = down = reference_share;
+    const Vector4f f = HudFrustum();
+    if (f[1] > f[0] && f[2] > f[3]) {
+        // (The same view as on the reference picture: its share of the reference's width, as a share of this one's. Taken from the view's
+        // widest reach each way (centred, as the symmetric projection draws it), so the shared lens (the symmetric projection off) leaves
+        // the HUD as it was; the review.)
+        const float wide = 2.0f * std::max(std::abs(f[0]), std::abs(f[1]));
+        const float high = 2.0f * std::max(std::abs(f[2]), std::abs(f[3]));
+        across           = reference_share * kHudRefTanW / wide;
+        down             = reference_share * kHudRefTanH / high;
+        // (Never more than the whole picture either way: both shrunk by one factor, the box's shape kept; the review.)
+        if (const float most = std::max(across, down); most > 1.0f) {
+            across /= most;
+            down /= most;
+        }
+    }
+}
+
+float CreationEngineCameraManager::HudShiftPixels(float reference_px, int buffer_w) {
+    const Vector4f f = HudFrustum();
+    if (!(f[1] > f[0]) || buffer_w <= 0) {
+        return reference_px;
+    }
+    // The reference's shift as a turn (tangent), as this picture's pixels: the same turn between the eyes, so the HUD looks as it does on the
+    // reference picture for the same person (its distance then depends only on their eyes' distance apart, as before; the review).
+    const float tan = reference_px * (kHudRefTanW / kHudRefPixels);
+    return tan * static_cast<float>(buffer_w) / (f[1] - f[0]);
+}
+
 void
 CreationEngineCameraManager::onScaleformSetViewPortInternal(uintptr_t *thisMovie, Scaleform::Gfx::Viewport *viewport) {
 
@@ -507,6 +547,17 @@ CreationEngineCameraManager::onScaleformSetViewPortInternal(uintptr_t *thisMovie
     auto settings = GameFlow::getMenuSettings(file_url);
 
     if (ModSettings::showFlatScreenDisplay() || !vr->is_hmd_active() || ModSettings::g_debug.disableHudViewport) {
+        return;
+    }
+    // (fix213) The game's flat scope overlay (ScopeMenu: black round a reticle, made for its zoomed flat view) drawn nowhere in the
+    // headset while scopes are on: the scope is looked through with your eye (ScopeView). Its movie is still set up each frame (above:
+    // the scope's sign for ScopeView); put far left of the interface layer, as build mode's console puts the HUD.
+    if (GameFlow::isScopeMovieHash(djb2Hash(file_url)) && ScopeView::HidesGameOverlay()) {
+        viewport->left   = -4 * (int)viewport_buffer_width;
+        viewport->top    = 0;
+        viewport->width  = (int)viewport_buffer_width / 2;
+        viewport->height = (int)viewport_buffer_width * 9 / 32;
+        ScopeView::NoteOverlayHidden();
         return;
     }
     // (fix142) The hand scanner: left over the whole picture as the game laid it out. Its marks (the brackets, names and distances
@@ -544,6 +595,13 @@ CreationEngineCameraManager::onScaleformSetViewPortInternal(uintptr_t *thisMovie
 
     auto width_multiplier = settings.hud_scale;
     auto height_multiplier = settings.hud_scale;
+    // (fix214) The HUD's box the same view on every headset (HudShares: the setting as on the reference picture); a menu's own share of the
+    // picture (MenuSettings::own_scale) kept as it is.
+    if (!settings.own_scale) {
+        HudShares(settings.hud_scale, width_multiplier, height_multiplier);
+    }
+    // (fix214) The HUD's depth the same distance on every headset: the setting's pixels (as on the reference picture) as this picture's.
+    const float hud_px = HudShiftPixels(1.0f, static_cast<int>(viewport_buffer_width));
 
     // Implement offset based on dominant eye and menu-specific offset_value
     auto current_eye = vr->get_current_render_eye();
@@ -563,7 +621,8 @@ CreationEngineCameraManager::onScaleformSetViewPortInternal(uintptr_t *thisMovie
             // (As taking turns placed it: the dominant eye's HUD moved by the HUD's shift, the other's not: the right eye's here (the
             // game's own layer), the left eye's copy moved right by the whole shift from it. One shift for the whole layer: the HUD's.)
             // (fix143: during a conversation to be touched, the conversation's shift, for its depth at arm's length.)
-            const auto shift = in_conversation ? conversation_shift : static_cast<int>(GameFlow::gStore.hudSettings.perspective);
+            const auto shift = in_conversation ? conversation_shift
+                                               : static_cast<int>(std::lround(static_cast<float>(GameFlow::gStore.hudSettings.perspective) * hud_px));
             offset_left             = ModConstants::dominantEye == 1 ? -shift : 0;
             vr->m_native_hud_shift = shift;
         }
@@ -574,12 +633,12 @@ CreationEngineCameraManager::onScaleformSetViewPortInternal(uintptr_t *thisMovie
         // touched only: the answers need their depth to be reached; their rows are wide, so the mouse stays on the same one.)
         offset_left = 0;
     } else {
-        const int perspective = settings.perspective;
+        const int perspective = static_cast<int>(std::lround(static_cast<float>(settings.perspective) * hud_px)); // (fix214)
         if (ModConstants::dominantEye == 1) {
-            // Dominant eye is right
+            // (fix213: this comment said "right") The setting's 1 is the left eye dominant: the right eye's HUD is the one moved.
             offset_left = (current_eye == VRRuntime::Eye::RIGHT) ? -perspective : 0;
         } else {
-            // Dominant eye is left
+            // (fix213: this comment said "left") The setting's 0 is the right eye dominant: the left eye's HUD is the one moved.
             offset_left = (current_eye == VRRuntime::Eye::LEFT) ? perspective : 0;
         }
     }
@@ -1295,6 +1354,18 @@ void CreationEngineCameraManager::UpdateWorldCamera() {
             const auto left_at  = to_havok_space(parent_aim * hmd_transform * eye);
             const auto right_at = to_havok_space(parent_aim * hmd_transform * right);
             StereoView::SetEyeDelta(glm::vec3(right_at[3]) - glm::vec3(left_at[3]), vr->m_engine_frame_count.load());
+            // (fix213) The scoped eye (ScopeView): the scope's camera made exactly as the eyes' (its pose in the room from the recentre
+            // point, scaled as the head's, turned with the aim; its local turn as this camera's own is made, just below): its offset from
+            // the left eye's camera and its turn from it, for the right eye's view this frame.
+            if (ScopeView::ScopedEye scoped{}; ScopeView::ScopedEyeFor(vr->m_engine_frame_count.load(), scoped)) {
+                glm::mat4 pose = scoped.camera;
+                pose[3]        = Vector4f{(glm::vec3{scoped.camera[3]} - glm::vec3{standing_origin[3]}) * tracking_scale, 1.0f};
+                const auto          scope_at  = to_havok_space(parent_aim * pose);
+                const RE::NiMatrix3 left_rot  = originalRotation * *(const RE::NiMatrix3*)&left_at;
+                const RE::NiMatrix3 scope_rot = originalRotation * *(const RE::NiMatrix3*)&scope_at;
+                const glm::mat3     turn      = glm::transpose(NiMath::to_glm(left_rot)) * NiMath::to_glm(scope_rot);
+                StereoView::SetScopeCamera(glm::vec3(scope_at[3]) - glm::vec3(left_at[3]), turn, vr->m_engine_frame_count.load());
+            }
         }
         hmd_transform      = parent_aim * hmd_transform * eye;
         hmd_transform = to_havok_space(hmd_transform);

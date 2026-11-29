@@ -295,6 +295,29 @@ void CreationEngineEntry::apply_body_settings()
     s.seatViewAtEyes = m_seat_view_at_eyes->value(); // (fix199)
     ModConstants::aimWithGunHand = m_aim_with_gun_hand->value();
     ModConstants::shootFromMuzzle = m_shoot_from_muzzle->value();
+    // (fix216) The body moved against your head by hand (a number from the settings file that is not one: 0). Logged here when it
+    // changes, at most one line a second (a slider dragged in the F11 menu changes it every frame; the body's own line gives the value
+    // it settled on: "[BodyIK] (fix216)") and 60 lines in all; at load also in the "[Settings] body" line. Whole centimetres, as the
+    // VR tab shows them: its sliders move in hundredths of their range, so they could not land on 0 itself.
+    const auto cm = [](float v, float lo, float hi) { return std::isfinite(v) ? std::round(std::clamp(v, lo, hi)) + 0.0f : 0.0f; }; // (+0: no "-0")
+    s.bodyHeightCm  = cm(m_body_height->value(), -15.0f, 10.0f);
+    s.bodyForwardCm = cm(m_body_forward->value(), -15.0f, 10.0f);
+    s.hideUpperNeck = m_hide_upper_neck->value(); // (fix216: its log line is BodyIK's, once)
+    {
+        static std::atomic<int>     s_lines{ 0 };
+        static std::atomic<int64_t> s_logged_ms{ 0 };
+        static std::atomic<float>   s_height{ 1e9f }, s_forward{ 1e9f };
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if ((s.bodyHeightCm != s_height.load() || s.bodyForwardCm != s_forward.load()) && now_ms - s_logged_ms.load() >= 1000 && s_lines.load() < 60) {
+            ++s_lines;
+            s_logged_ms = now_ms;
+            s_height    = s.bodyHeightCm;
+            s_forward   = s.bodyForwardCm;
+            spdlog::info("[Settings] (fix216) the body against your head: Body height {:+.1f} cm ({}), Body forward / back {:+.1f} cm ({})",
+                s.bodyHeightCm, s.bodyHeightCm < 0.0f ? "lower" : (s.bodyHeightCm > 0.0f ? "higher" : "as placed before fix216"), s.bodyForwardCm,
+                s.bodyForwardCm < 0.0f ? "further back" : (s.bodyForwardCm > 0.0f ? "further forward" : "as placed before fix216"));
+        }
+    }
 }
 
 void CreationEngineEntry::apply_thumbrests(const char* where)
@@ -303,10 +326,41 @@ void CreationEngineEntry::apply_thumbrests(const char* where)
     spdlog::info("[Buttons] (fix205) thumbrests as LB/RB {} ({})", m_thumbrests_as_shoulders->value() ? "on" : "off: they send nothing", where);
 }
 
-void CreationEngineEntry::apply_b_button(const char* where)
+void CreationEngineEntry::draw_bindings(const char* where)
 {
-    GameFlow::gStore.internalSettings.bButtonPower = m_b_button_power->value();
-    spdlog::info("[Buttons] (fix211) B in play: {} ({})", m_b_button_power->value() ? "your power (LB + RB, as the palm push)" : "the grenade (RB)", where);
+    using menu_ui::hint;
+    ImGui::TextUnformatted("Buttons in play (face buttons as printed; menus unchanged):");
+    bool changed = false;
+    changed |= m_bind_a->draw("A");
+    changed |= m_bind_b->draw("B");
+    changed |= m_bind_x->draw("X");
+    changed |= m_bind_y->draw("Y");
+    changed |= m_bind_lt->draw("Left trigger");
+    changed |= m_bind_rt->draw("Right trigger");
+    hint("Defaults: A Use, B Grenade, X Reload, Y Hand scanner, left trigger Shift (held: right A the Data menu, left Y LB, the right "
+         "trigger RB, the right stick the D-pad; also in the hand scanner), right trigger Fire. The triggers keep their own jobs where they apply (the left weapon, the temples, the "
+         "favorites wheel). With Level view off, Y jumps and B crouches when no button is set to Jump or Crouch.");
+    if (changed) {
+        apply_bindings(where);
+    }
+}
+
+void CreationEngineEntry::apply_bindings(const char* where)
+{
+    // (fix215) The six combos into the settings ModConfig reads, and one line of them (capped).
+    auto&             binds = GameFlow::gStore.internalSettings.buttonBind;
+    const ModCombo*   combos[GameFlow::kBtnCount]{ m_bind_a.get(), m_bind_b.get(), m_bind_x.get(), m_bind_y.get(), m_bind_lt.get(), m_bind_rt.get() };
+    std::string       line;
+    static const char* names[GameFlow::kBtnCount]{ "A", "B", "X", "Y", "left trigger", "right trigger" };
+    for (int i = 0; i < GameFlow::kBtnCount; ++i) {
+        const int v = std::clamp<int>(combos[i]->value(), 0, GameFlow::kActCount - 1);
+        binds[i]    = v;
+        line += fmt::format("{}{} {}", i == 0 ? "" : ", ", names[i], s_play_actions[v]);
+    }
+    static std::atomic<int> s_logs{ 0 };
+    if (s_logs.fetch_add(1) < 30) {
+        spdlog::info("[Buttons] (fix215) buttons in play ({}): {}", where, line);
+    }
 }
 
 void CreationEngineEntry::apply_comfort_settings()
@@ -348,6 +402,11 @@ void CreationEngineEntry::apply_comfort_settings()
     s.gunSightDistance = std::clamp(m_gun_sight_distance->value(), 3.0f, 60.0f);
     s.gunLaser = m_gun_laser->value();
     s.gunLaserBeamLength = std::clamp(m_gun_laser_beam->value(), 0.05f, 2.0f);
+    s.scopes             = m_scopes->value();                                       // (fix213)
+    s.scopeMagnification = std::clamp(m_scope_magnification->value(), 1.5f, 12.0f); // (fix213)
+    s.scopeEyepieceDeg   = std::clamp(m_scope_eyepiece->value(), 10.0f, 60.0f);     // (fix213)
+    s.scopeEyeBoxCm      = std::clamp(m_scope_eye_box->value(), 5.0f, 10.0f);       // (fix213; fix217: 5-10 cm)
+    s.scopeHeightCm      = std::clamp(m_scope_height->value(), 2.0f, 12.0f);        // (fix213)
     s.templeGestures = m_temple_gestures->value();
     s.scannerPlain = m_scanner_plain->value();
     s.levelViewMenus = m_level_view_menus->value();
@@ -437,6 +496,11 @@ void CreationEngineEntry::set_vr_tab_rows()
         }
     });
     const auto percent = [](float v) { return std::format("{:.0f}%", v * 100.0f); };
+    // (fix216) Whole centimetres, signed (the body's sliders).
+    const auto cm = [](float v) {
+        const long n = std::isfinite(v) ? std::lround(v) : 0;
+        return n == 0 ? std::string{ "0 cm" } : std::format("{:+d} cm", n);
+    };
     auto& vr = VR::get();
     std::vector<Row> rows;
     const auto header = [&rows](const char* text, const char* description) {
@@ -574,6 +638,27 @@ void CreationEngineEntry::set_vr_tab_rows()
         r.apply       = [] { VR::get()->apply_resolution_scale(); }; // (any thread: it only notes the value and the time)
         rows.push_back(std::move(r));
     }
+    {
+        // (fix214) The field of view limit (the VR module's FieldOfViewLimit, as F11 > Advanced > The view's framing), applied as the
+        // sharpness is: once it has stayed 750 ms and no game menu is shown (VR::apply_fov_limit, on_begin_rendering).
+        Row r{};
+        r.kind        = Kind::Stepper;
+        r.text        = "Field of view limit";
+        r.description = "Off by default: the headset's whole view. Lower: each edge of the view is drawn that share of the way out, with black "
+                        "beyond, and each eye's picture is smaller with it at the same sharpness: more fps (80% draws about 64% of the pixels). "
+                        "Useful on very wide headsets. Applied as you close the menu (at the main menu: seen once a save is loaded).";
+        r.slider      = vr->m_fov_limit.get();
+        for (int percent = 100; percent >= 60; percent -= 5) {
+            r.options.push_back(percent == 100 ? std::string{ "Off (the whole view)" } : std::format("{}%", percent));
+            r.values.push_back(percent / 100.0f);
+        }
+        r.enabled     = [] {
+            const auto runtime = VR::get()->get_runtime();
+            return runtime != nullptr && runtime->is_openxr();
+        };
+        r.apply       = [] { VR::get()->apply_fov_limit(); }; // (any thread: it only notes the value and the time)
+        rows.push_back(std::move(r));
+    }
 
     header("Body", nullptr);
     {
@@ -583,6 +668,50 @@ void CreationEngineEntry::set_vr_tab_rows()
         r.description = "Your body shown, its arms following the controllers, the gun in your hand: you aim with it. Off: no body, the gun "
                         "follows your head. More body settings are in the F11 menu (Advanced > Body).";
         r.toggle      = m_show_body.get();
+        r.apply       = body;
+        r.rebuild     = true; // ((fix216) the two rows below usable with it on)
+        rows.push_back(std::move(r));
+    }
+    {
+        // (fix216) Where the body sits against your head, by hand: two sliders in centimetres (the same settings as F11 > Advanced > Body),
+        // applied on the frame step's thread (body: apply_body_settings, which logs them). The body follows at once (BodyIK reads them each
+        // frame); by default 7 cm lower and 5 cm further back, 0 the placement before.
+        Row r{};
+        r.kind        = Kind::Slider;
+        r.text        = "Body height";
+        r.description = "Moves your body down (minus) or up against your head, in cm (-7 by default). Lower it if the top of your chest or "
+                        "collar seems to sit right under your chin. Your view and your hands stay where they are; the arms reach them from "
+                        "the new shoulders. Lowered, the knees bend to keep the feet on the ground (more the lower it goes). 0: the body "
+                        "as high as your character's own, as in earlier versions.";
+        r.slider      = m_body_height.get();
+        r.show        = cm;
+        r.enabled     = [this] { return m_show_body->value(); };
+        r.apply       = body;
+        rows.push_back(std::move(r));
+    }
+    {
+        Row r{};
+        r.kind        = Kind::Slider;
+        r.text        = "Body forward / back";
+        r.description = "Moves your body back (minus) or forward against your head, in cm (-5 by default: the neck 22 cm behind your eyes). "
+                        "Further back, a gun held close in front of you no longer goes into your chest; too far back, the arms stretch when "
+                        "you reach far forward. Your view and your hands stay where they are. 0: as in earlier versions (the neck 17 cm "
+                        "behind your eyes).";
+        r.slider      = m_body_forward.get();
+        r.show        = cm;
+        r.enabled     = [this] { return m_show_body->value(); };
+        r.apply       = body;
+        rows.push_back(std::move(r));
+    }
+    {
+        // (fix216) The upper neck drawn at no size, as the head is (BodyIK ApplyIK), only while the body is shown in first person.
+        Row r{};
+        r.kind        = Kind::Checkbox;
+        r.text        = "Hide upper neck";
+        r.description = "On (the default): the upper half of your body's neck is not drawn, as its head is not, so no neck sits under your "
+                        "view (in life your jaw hides it). The base of the neck and a suit's collar stay. Off: the whole neck is drawn.";
+        r.toggle      = m_hide_upper_neck.get();
+        r.enabled     = [this] { return m_show_body->value(); };
         r.apply       = body;
         rows.push_back(std::move(r));
     }
@@ -689,11 +818,24 @@ void CreationEngineEntry::set_vr_tab_rows()
         rows.push_back(std::move(r));
     }
     {
+        // (fix213) Scopes looked through with your eye (ScopeView); more in the F11 menu (Advanced > Aiming, powers and grenades).
+        Row r{};
+        r.kind        = Kind::Checkbox;
+        r.text        = "Scopes";
+        r.description = "On (the default): aim down a scoped gun's sights (the right grip) and bring the scope to your dominant eye: that eye sees "
+                        "through it, magnified, in a round eyepiece with a crosshair where your shots land (full stereo with the right eye "
+                        "dominant: a real view through the scope; mono, or the left eye dominant: a magnified picture). The game's flat scope "
+                        "overlay is not shown (with the eyes taking turns it is, as before). Off: the game's own overlay.";
+        r.toggle      = m_scopes.get();
+        r.apply       = comfort;
+        rows.push_back(std::move(r));
+    }
+    {
         Row r{};
         r.kind        = Kind::Checkbox;
         r.text        = "Face buttons as printed";
         r.description = "On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). "
-                        "In play with Level view on, B is the grenade and Y the hand scanner (the right stick jumps and crouches). "
+                        "In play the buttons do what \"Buttons in play\" sets (by default B is the grenade and Y the hand scanner). "
                         "Off: the old layout (left X = B, left Y = X, right B = Y).";
         r.toggle      = m_face_buttons_as_printed.get();
         r.apply       = later([this] {
@@ -711,28 +853,6 @@ void CreationEngineEntry::set_vr_tab_rows()
                         "shoulder).";
         r.toggle      = m_thumbrests_as_shoulders.get();
         r.apply       = later([this] { apply_thumbrests("the game's Settings > VR"); });
-        rows.push_back(std::move(r));
-    }
-    {
-        // (fix211) "B in play": Grenade (the default) or Power, one stepper over its toggle (BButtonPower), set by the tab's handler as a
-        // checkbox row's is; the mod's setting from it on the frame step's thread.
-        Row r{};
-        r.kind        = Kind::Stepper;
-        r.text        = "B in play";
-        r.description = "With Level view on and the face buttons as printed, in play: Grenade (the default): hold B to ready a grenade (it shows "
-                        "in your hand when no weapon is out), let go to throw it with your swing. Power: B uses your power, aimed with your hand "
-                        "when no weapon is out (as pushing your palm), else as the game aims. In menus B is back either way.";
-        r.options     = { "Grenade", "Power" };
-        r.get_index   = [this] { return m_b_button_power->value() ? 1u : 0u; };
-        r.set_index   = [this](uint32_t index) {
-            if (index > 1) {
-                return false;
-            }
-            m_b_button_power->value() = index == 1;
-            return true;
-        };
-        r.reset       = [this] { m_b_button_power->value() = false; };
-        r.apply       = later([this] { apply_b_button("the game's Settings > VR"); });
         rows.push_back(std::move(r));
     }
     {
@@ -757,6 +877,46 @@ void CreationEngineEntry::set_vr_tab_rows()
         r.apply       = comfort;
         rows.push_back(std::move(r));
     }
+    // (fix215) The buttons in play: A, B, X, Y and the two triggers, each one action in play (first person on foot, the face buttons as
+    // printed; menus, conversations, build mode, seats, the pilot's seat and ladders keep the buttons' own jobs), a stepper over its combo
+    // (saved; the tab's Defaults puts back A Use, B Grenade, X Reload, Y Hand scanner, left trigger Shift, right trigger Fire). fix211's
+    // "B in play" is B's row now. The mod's bindings from them on the frame step's thread.
+    header("Buttons in play", nullptr);
+    {
+        struct BindRow {
+            const char*  text;
+            ModCombo*    combo;
+            const char*  description;
+        };
+        const BindRow bind_rows[] = {
+            { "A", m_bind_a.get(), "What right A does in play (default Use: take, open, talk). In menus A is select." },
+            { "B", m_bind_b.get(),
+                "What right B does in play (default Grenade: hold to ready one, in your hand when no weapon is out, let go to throw it with your "
+                "swing; Power: your power, aimed with your hand when no weapon is out). In menus B is back." },
+            { "X", m_bind_x.get(), "What left X does in play (default Reload: a tap reloads, held puts your weapons away). In menus X drops." },
+            { "Y", m_bind_y.get(), "What left Y does in play (default Hand scanner: on or off; with a button set to Shift held, Y is LB). In menus Y is "
+                "favorite." },
+            { "Left trigger", m_bind_lt.get(),
+                "What the left trigger does in play (default Shift: held, right A opens the Data menu, left Y is LB, the right trigger is "
+                "RB, the right stick the D-pad; also with the hand scanner up). It keeps its own jobs where they apply: the left hand's weapon, the flashlight at your temple, the left "
+                "grip's favorites wheel." },
+            { "Right trigger", m_bind_rt.get(),
+                "What the right trigger does in play (default Fire). It keeps its own jobs where they apply: the scanner at your temple, "
+                "equipping a weapon you hold, guiding a thrown weapon." },
+        };
+        for (const auto& b : bind_rows) {
+            Row r{};
+            r.kind        = Kind::Stepper;
+            r.text        = b.text;
+            r.description = std::string{ b.description } + " Applies with the face buttons as printed; with Level view off, Y jumps and B crouches "
+                                                           "when no button is set to Jump or Crouch.";
+            r.combo       = b.combo;
+            r.options     = s_play_actions;
+            r.apply       = later([this] { apply_bindings("the game's Settings > VR"); });
+            rows.push_back(std::move(r));
+        }
+    }
+
 
     header("HUD", nullptr);
     {
@@ -824,6 +984,10 @@ void CreationEngineEntry::log_comfort_settings()
         m_physical_probe->value());
     spdlog::info("[QuickTest] gun sight {} ({:.0f} m), push powers {} ({:.1f} m/s), shoulder grenades {} (in your hand {})", m_gun_sight->value(),
         m_gun_sight_distance->value(), m_push_powers->value(), m_push_power_speed->value(), m_shoulder_grenade->value(), m_grenade_in_hand->value());
+    spdlog::info("[QuickTest] (fix213) scopes {} (magnification when the game's zoom is not known {:.1f}x, eyepiece {:.0f} deg, eye box {:.1f} cm "
+                 "(fix217: as used, at least 5; left at 1.6x that), sight line {:.1f} cm above the barrel when the gun's scope part is not found)",
+        m_scopes->value() ? "on" : "off (the game's own overlay)", m_scope_magnification->value(), m_scope_eyepiece->value(),
+        std::clamp(m_scope_eye_box->value(), 5.0f, 10.0f), m_scope_height->value());
     spdlog::info("[QuickTest] (fix173) conversations: answers pressed with a finger {}, the right stick turns {}; the grips as LB and RB in the "
                  "scanner and the star map {}",
         m_dialogue_touch_press->value(), m_dialogue_turn->value(), m_scanner_grips->value());
@@ -901,14 +1065,10 @@ void CreationEngineEntry::on_draw_main_ui(int part)
             GameFlow::gStore.internalSettings.faceButtonsAsPrinted = m_face_buttons_as_printed->value();
             spdlog::info("[Buttons] (fix194) face buttons as printed: {}", m_face_buttons_as_printed->value() ? "on" : "off (the old layout)");
         }
-        hint("On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). In play with "
-             "Level view on, B is the grenade and Y the hand scanner (the right stick jumps and crouches). Off: the old layout (left X = B, "
+        hint("On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). In "
+             "play the buttons do what the bindings below set (by default B the grenade, Y the hand scanner). Off: the old layout (left X = B, "
              "left Y = X, right B = Y).");
-        if (m_b_button_power->draw("B in play: your power (off: the grenade)")) {
-            apply_b_button("F11's main tab");
-        }
-        hint("In play with Level view on: off (the default), hold B to ready a grenade (in your hand when no weapon is out) and let go to throw "
-             "it with your swing; on, B uses your power, aimed with your hand when no weapon is out. In menus B is back either way.");
+        draw_bindings("F11's main tab"); // (fix215)
         if (m_thumbrests_as_shoulders->draw("Thumbrests as LB/RB")) {
             apply_thumbrests("F11's main tab");
         }
@@ -927,7 +1087,12 @@ void CreationEngineEntry::on_draw_main_ui(int part)
         if (m_hud_scale->draw("HUD size")) {
             GameFlow::gStore.hudSettings.hudScale = m_hud_scale->value();
         }
-        hint("The game's HUD (health, ammo, compass) in your view: lower is smaller, more of the view free.");
+        // ((fix214) The same view on every headset: the share of a Quest 3's picture, as degrees.)
+        const float deg = glm::degrees(2.0f * std::atan(m_hud_scale->value() * CreationEngineCameraManager::kHudRefTanW * 0.5f));
+        hint(std::format("The game's HUD (health, ammo, compass) in your view: lower is smaller, more of the view free. Its box is about {:.0f} "
+                         "degrees across on every headset (the share is of a Quest 3's view).",
+            deg)
+                 .c_str());
     }
 }
 
@@ -950,6 +1115,20 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
             } else {
                 ImGui::TextWrapped("Status: %s", body::IsActive() ? "body shown" : "waiting (first person, headset on, controllers in use)");
             }
+            {
+                // (fix216) The same two settings as Settings > VR's Body rows; applied (and logged, at most a line a second) as they are
+                // dragged, so the body moves while you watch it. Not part of `changed` below: its log lines would come every frame.
+                bool moved = m_body_height->draw("Body height (cm)");
+                moved |= m_body_forward->draw("Body forward / back (cm)");
+                hint("Moves your body against your head: minus is lower / further back (by default -7 and -5; 0 and 0 as in earlier "
+                     "versions). Your view and hands stay where they are; the arms reach them from the new shoulders. Lowered, the knees "
+                     "bend to keep the feet on the ground.");
+                if (moved) {
+                    apply_body_settings();
+                }
+            }
+            changed |= m_hide_upper_neck->draw("Hide upper neck"); // (fix216)
+            hint("The upper half of the neck not drawn, as the head is not (the base of the neck and a suit's collar stay).");
             changed |= m_aim_with_gun_hand->draw("Aim with the gun");
             hint("Shots follow your gun hand while the weapon is out.");
             changed |= m_shoot_from_muzzle->draw("Shots leave from the gun's muzzle");
@@ -1133,6 +1312,21 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
                     ImGui::TextWrapped("The gun sight is off: the game stopped while it was being set up last time. Turn it off and on to try again.");
                 }
             }
+            // (fix213) Scopes looked through with your eye (ScopeView).
+            changed |= m_scopes->draw("Scopes");
+            hint("Aim down a scoped gun's sights and bring the scope to your dominant eye: that eye sees through it, magnified (off: the game's "
+                 "flat overlay).");
+            if (m_scopes->value()) {
+                changed |= m_scope_magnification->draw("Scope magnification when not known (x)");
+                hint("Used when the game's own zoom for the scope cannot be read.");
+                changed |= m_scope_eyepiece->draw("Scope eyepiece size (degrees)");
+                hint("How big the round view through the scope looks.");
+                changed |= m_scope_eye_box->draw("Scope eye box (cm)");
+                hint("How far your eye may be from the scope's line and still see through it (5 cm at least; once through it, it stays until 1.6 "
+                     "times that).");
+                changed |= m_scope_height->draw("Scope height above the barrel (cm)");
+                hint("Used when the scope's part is not found on the gun.");
+            }
             changed |= m_push_powers->draw("Powers by pushing your palm");
             hint("Hold a grip, turn your palm out and push it toward the target (not the gun hand).");
             if (m_push_powers->value()) {
@@ -1192,7 +1386,16 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
             if (m_hud_perspective->draw("HUD depth")) {
                 GameFlow::gStore.hudSettings.perspective = (int)m_hud_perspective->value();
             }
-            hint("How far away the HUD looks (each eye's picture of it moved apart).");
+            {
+                // ((fix214) The same on every headset: the setting's pixels are a Quest 3's picture's.)
+                const float px   = m_hud_perspective->value();
+                const float turn = px * CreationEngineCameraManager::kHudRefTanW / CreationEngineCameraManager::kHudRefPixels;
+                hint(px > 0.5f ? std::format("How far away the HUD looks (each eye's picture of it moved apart): about {:.2f} m for eyes 63.5 mm "
+                                             "apart, the same on every headset (the pixels are a Quest 3's picture's). Higher is nearer.",
+                                     CreationEngineCameraManager::kHudRefIpd / turn)
+                                     .c_str()
+                               : "How far away the HUD looks (each eye's picture of it moved apart): 0 is as far as the stars.");
+            }
             if (m_dominant_eye->draw("Dominant eye")) {
                 ModConstants::dominantEye = m_dominant_eye->value();
             }
@@ -1252,11 +1455,7 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
                 GameFlow::gStore.internalSettings.alternativeJoyLayout = m_alternative_joy_layout->value();
             }
             hint("For controllers without thumbrest sensors: LB and RB from the left grip + a trigger instead of the thumbrests (the favorites wheel and the scanner grips off).");
-            if (m_b_button_power->draw("B in play: your power (off: the grenade)")) {
-                apply_b_button("F11 > Advanced");
-            }
-            hint("In play with Level view on: off (the default), B readies a grenade (in your hand with no weapon out) and throws it with your "
-                 "swing; on, it uses your power (aimed with your hand with no weapon out). Menus: back.");
+            draw_bindings("F11 > Advanced"); // (fix215)
             if (m_thumbrests_as_shoulders->draw("Thumbrests as LB/RB")) {
                 apply_thumbrests("F11 > Advanced");
             }
@@ -1603,6 +1802,18 @@ void CreationEngineEntry::on_config_load(const utility::Config& cfg, bool set_de
     GameFlow::gStore.internalSettings.faceButtonsAsPrinted = m_face_buttons_as_printed->value(); // (fix194)
     GameFlow::gStore.internalSettings.thumbrestsAsShoulders = m_thumbrests_as_shoulders->value(); // (fix205)
     GameFlow::gStore.internalSettings.bButtonPower = m_b_button_power->value(); // (fix211)
+    // (fix215) B's saved "Power" (fix211's setting) carried into B's binding once; the mark is saved, so a binding chosen later stays.
+    if (!m_fix215_bindings->value()) {
+        m_fix215_bindings->value() = true;
+        if (m_b_button_power->value()) {
+            m_bind_b->value() = GameFlow::kActPower;
+            spdlog::info("[Settings] (fix215) B in play: your saved Power carried into the buttons in play (B: Power)");
+        }
+        if (g_framework != nullptr) {
+            g_framework->request_save_config();
+        }
+    }
+    apply_bindings("loaded");
     GameFlow::gStore.internalSettings.decoupledPitch = m_decoupled_pitch->value();
     // These were only applied when a control was changed in the menu, so after a restart the
     // checkboxes showed the saved value while the mod used the default.
@@ -1648,23 +1859,24 @@ void CreationEngineEntry::on_config_load(const utility::Config& cfg, bool set_de
         m_turn_mode->value() == 0 ? "snap" : "smooth", m_snap_turn_degrees->value(), m_smooth_turn_speed->value(), m_level_view->value(),
         m_haptics->value(), m_haptic_strength->value(), m_haptic_game_rumble->value(), m_hand_interact->value(), m_hand_reach->value(),
         m_target_with_hand->value());
-    spdlog::info("[Settings] body: shown {}, aim with gun {}, shots from muzzle {}, two-handed {}, fingers {}, lean {}, facing {}, legs {}, height {}, body tracking {}, hand tracking {}, crouch lowers view {}, real crouch {}",
+    spdlog::info("[Settings] body: shown {}, aim with gun {}, shots from muzzle {}, two-handed {}, fingers {}, lean {}, facing {}, legs {}, height {}, body tracking {}, hand tracking {}, crouch lowers view {}, real crouch {}, "
+                 "(fix216) Body height {:+.1f} cm, Body forward / back {:+.1f} cm, hide upper neck {}",
         m_show_body->value(), m_aim_with_gun_hand->value(), m_shoot_from_muzzle->value(), m_support_hand->value(), m_finger_poses->value(),
         m_body_lean->value(), m_body_facing->value(), m_walking_legs->value(), m_match_body_height->value(), m_body_tracking->value(),
-        m_hand_tracking->value(), m_crouch_view->value(), m_real_crouch->value());
+        m_hand_tracking->value(), m_crouch_view->value(), m_real_crouch->value(), GameFlow::gStore.internalSettings.bodyHeightCm,
+        GameFlow::gStore.internalSettings.bodyForwardCm, m_hide_upper_neck->value());
     spdlog::info("[Settings] detail boost {:.2f}, keep whole gun in hand {}, gun put back before the animation step {}, force full detail {}, gun and arms drawn with the headset's lens {}",
         m_detail_boost->value(), m_keep_gun_transform->value(), m_gun_reapply_before_animation->value(), m_force_full_detail->value(),
         m_first_person_eye_lens->value());
     spdlog::info("[Settings] mod: dominant eye {}, aiming mode {}, decoupled pitch {}, pawn control {}, prevent zoom {}, weapon stereo depth {:.2f}, "
                  "HUD on optical centre {}, gun follows controller {} (tilt {:.1f}, turn {:.1f}, forward {:.3f}, up {:.3f}, reference {}), "
-                 "face buttons {} (fix194), thumbrests as LB/RB {} (fix205), B in play {} (fix211)",
+                 "face buttons {} (fix194), thumbrests as LB/RB {} (fix205) (the buttons in play: their own line, fix215)",
         m_dominant_eye->value() == 1 ? "Left" : "Right", m_head_tracking_type->value(), m_decoupled_pitch->value(),
         m_pawn_control_rotation->value(), m_disable_zoom->value(), m_weapon_stereo_depth->value(), m_hud_on_optical_center->value(),
         m_gun_follows_controller->value(), m_gun_pitch_offset->value(), m_gun_yaw_offset->value(), m_gun_forward_offset->value(),
         m_gun_up_offset->value(), m_gun_head_reference->value(),
         m_face_buttons_as_printed->value() ? "as printed (A B X Y)" : "the old layout (left X = B, left Y = X, right B = Y)",
-        m_thumbrests_as_shoulders->value() ? "on" : "off (they send nothing)",
-        m_b_button_power->value() ? "your power" : "the grenade");
+        m_thumbrests_as_shoulders->value() ? "on" : "off (they send nothing)");
     spdlog::info("[Settings] (fix172) people: grab bodies {} (strength {:.2f}, kept down while held {}, a grip holds standing people {} (fix173), else knocks them down {}), shoves {}, punch knockdowns {} "
                  "({:.1f} m/s), blade blocks {}, anger {}, followers spared {}, probe {}",
         m_grab_bodies->value(), m_body_grab_strength->value(), m_keep_held_down->value(), m_hold_people->value(), m_grab_knocks_down->value(), m_shove_people->value(),

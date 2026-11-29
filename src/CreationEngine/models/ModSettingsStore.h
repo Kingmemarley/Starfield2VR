@@ -9,6 +9,21 @@
 
 namespace GameFlow
 {
+    // (fix215) What a button does in play (Settings > VR, "Buttons in play"): its choices' order there.
+    enum PlayAction : int {
+        kActUse = 0,     // the game's A (use, take, talk)
+        kActGrenade,     // fix212's grenade: readied in your hand (shown with no weapon out), thrown with your swing as it is let go
+        kActPower,       // fix212's power: LB + RB, aimed with your hand with no weapon out
+        kActReload,      // the game's X: a tap reloads, held puts your weapons away (fix179, fix157)
+        kActScanner,     // the hand scanner: an LB tap
+        kActJump,        // the game's Y, held (the boost pack keeps going)
+        kActCrouch,      // a tap of the game's B (sneak on or off)
+        kActFire,        // the game's RT
+        kActShift,       // the shift (fix208's layer) while held
+        kActNothing,
+        kActCount
+    };
+    enum PlayButton : int { kBtnA = 0, kBtnB, kBtnX, kBtnY, kBtnLeftTrigger, kBtnRightTrigger, kBtnCount };
     struct DebugData {
         std::vector<glm::vec3> points{};
         std::vector<std::string> ui_parts{}; // (fix189) copies of the names, used only under GameFlow's lock (GameFlow::uiPartsDrawn)
@@ -34,7 +49,11 @@ namespace GameFlow
             // trigger, the grenade from behind the shoulder, the palm push, pointing or the grips).
             bool thumbrestsAsShoulders{false};
             // (fix211) In play (where B is the grenade, fix209), B casts your power instead (the game's LB + RB, as the palm push). Menus unchanged.
+            // (fix215) Kept only to carry a saved choice into the bindings below (B: Power) once.
             bool bButtonPower{false};
+            // (fix215) The buttons in play: each one's action (PlayAction) in play, with the face buttons as printed (ModConfig): [0] A, [1] B,
+            // [2] X, [3] Y, [4] the left trigger, [5] the right trigger (the triggers by the game's hands, the letters as printed). Menus unchanged.
+            int buttonBind[6]{0, 1, 3, 4, 8, 7};
             bool decoupledPitch{false};
             bool pawnControl{true};
             // Shown body (ported from SFVR): the third-person body is drawn in first person, its arms
@@ -50,6 +69,14 @@ namespace GameFlow
             bool handTracking{true};    // finger joints from hand tracking when the runtime provides it
             bool realCrouch{false};     // bend the body when your real head goes below where you recentred
             bool crouchView{true};      // lower the view to the crouched body's eyes when crouching with the button
+            // (fix216) The shown body moved against your head by hand, in centimetres (Settings > VR, Body; F11 > Advanced > Body):
+            // bodyHeightCm down (below 0) or up, bodyForwardCm forward or back (below 0). 0 and 0: the placement before fix216.
+            // Your view, your hands and the gun in them stay where they are; the body and its arms move (body/BodyIK).
+            float bodyHeightCm{-7.0f};  // -15 to +10, whole cm
+            float bodyForwardCm{-5.0f}; // -15 to +10, whole cm
+            // (fix216) The upper half of the shown body's neck (C_Neck1) drawn at no size, as its head is: the neck you never see in life
+            // (your jaw hides it) no longer sits under your view. Its base (C_Neck) and the collarbones stay, so a suit's collar is kept.
+            bool  hideUpperNeck{true};
             // (fix195) Weapon steadiness with the body shown:
             // - tieViewToBody: in first person on foot the camera root is put where the body (and the gun in its hand) was placed this
             //   frame, so the gun does not move against the view while you move (tracking::BeforeNodeUpdate).
@@ -109,6 +136,13 @@ namespace GameFlow
             float gunSightDistance{15.0f}; // metres out along the shot the dot sits
             bool  gunLaser{true};          // ...as a laser (Resident Evil 4 VR's): a red beam from the gun and its dot where it hits
             float gunLaserBeamLength{0.30f}; // (fix148) its beam seen this far from the gun (m), fading to nothing at its end (or at the dot, nearer)
+            // (fix213) Scopes looked through with your eye (ScopeView): while the game aims down a scope and your dominant eye is behind the
+            // gun's sight line, that eye sees the scope's magnified view in an eyepiece; the game's flat overlay is not drawn.
+            bool  scopes{true};
+            float scopeMagnification{4.0f}; // the magnification when the game's own zoom is not known (1.5-12)
+            float scopeEyepieceDeg{30.0f};  // the eyepiece's size as the eye sees it (degrees across, 10-60)
+            float scopeEyeBoxCm{3.5f};      // how far the eye may be from the sight line (cm, 1.5-8)
+            float scopeHeightCm{5.0f};      // the sight line's height above the barrel when the scope's part is not found on the gun (cm, 2-12)
             bool  templeGestures{true};    // a trigger at a temple: the left, the flashlight; the right, the scanner (TempleGestures)
             bool  scannerPlain{true};      // (fix143) the hand scanner without the blue tint, visor frame and dark edges (MenuClean)
             bool  levelViewMenus{true};    // (fix143) the view kept level in the container, barter and workbench menus (GameFlow::menusKeepLevelView)

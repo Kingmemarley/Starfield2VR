@@ -1212,6 +1212,7 @@ namespace body
             const void* storage{ nullptr };
             Arm         right, left;
             int         head{ -1 }, neck{ -1 }, weapon{ -1 }, chest{ -1 };
+            int         neck1{ -1 }; // (fix216) the upper neck (C_Neck1), between the neck's base and the head
             struct Leg
             {
                 int thigh{ -1 }, calf{ -1 }, foot{ -1 };
@@ -1323,6 +1324,7 @@ namespace body
                 else if (name == "L_Wrist") g_bones.left.wrist = idx;
                 else if (name == "C_Head") g_bones.head = idx;
                 else if (name == "C_Neck") g_bones.neck = idx;
+                else if (name == "C_Neck1") g_bones.neck1 = idx; // (fix216)
                 else if (name == "L_Thigh") g_bones.left_leg.thigh = idx;
                 else if (name == "L_Calf") g_bones.left_leg.calf = idx;
                 else if (name == "L_Foot") g_bones.left_leg.foot = idx;
@@ -1483,7 +1485,7 @@ namespace body
                 return false;
             }
             const auto nodes = NodesAt(pose);
-            std::vector<int> used{ g_bones.head, g_bones.neck, g_bones.chest, g_bones.pelvis, g_bones.left_leg.thigh, g_bones.left_leg.calf,
+            std::vector<int> used{ g_bones.head, g_bones.neck, g_bones.neck1, g_bones.chest, g_bones.pelvis, g_bones.left_leg.thigh, g_bones.left_leg.calf,
                 g_bones.left_leg.foot, g_bones.right_leg.thigh, g_bones.right_leg.calf, g_bones.right_leg.foot };
             for (const auto* arm : { &g_bones.right, &g_bones.left }) {
                 used.insert(used.end(), { arm->clavicle, arm->biceps, arm->forearm, arm->wrist, arm->thumb });
@@ -2030,8 +2032,32 @@ namespace body
             }
         }
 
+        // (fix216) The body moved against your head by hand: "Body height" and "Body forward / back" (Settings > VR, Body; F11 > Advanced
+        // > Body), set in centimetres, here in metres and kept in range (as where they are set). 0 and 0: the place the body had before.
+        // - Height: the pelvis lowered (below 0) or raised with the whole upper body, the legs bending to keep the feet where they stand
+        //   (ApplyCrouch, as for a crouch). Raised past what the legs can reach, the feet come off the ground.
+        // - Forward / back: added to the body's own extra back (kBodyBackLevel, PrepareFrame), along the body's forward, so turning only
+        //   your head still does not swing the body round.
+        // Only the body and its arms move: your view, your hands and the gun in them, and everything placed from your head (the grenade
+        // behind your shoulder, the temples, the mouth, the bag behind your shoulders and at your hips, the virtual stock's shoulder) stay
+        // where they are. The arms reach your hands from where the shoulders now are: when a hand is further than the arm reaches, its
+        // bones are stretched to it (SolveArm, as before for a far reach), so the lower and further back the body, the more often and the
+        // further: each setting is kept to 15 cm (at 25 cm back a full reach forward stretched the arm to about 1.8 times its length).
+        // (PrepareFrame moves the body only while the gap to under your eyes is under 1 m: these and the neck's 0.20 m leave plenty.)
+        float BodyHeightOffset()
+        {
+            const float cm = GameFlow::gStore.internalSettings.bodyHeightCm;
+            return std::isfinite(cm) ? std::clamp(cm, -15.0f, 10.0f) / 100.0f : 0.0f;
+        }
+
+        float BodyForwardOffset()
+        {
+            const float cm = GameFlow::gStore.internalSettings.bodyForwardCm;
+            return std::isfinite(cm) ? std::clamp(cm, -15.0f, 10.0f) / 100.0f : 0.0f;
+        }
+
         // Lowers the pelvis for the game's crouch and, with "Real crouch" on, for your real head being below where
-        // you recentred; the legs bend to keep the feet where the animation planted them.
+        // you recentred; the legs bend to keep the feet where the animation planted them. (fix216) And by the Body height setting.
         void ApplyCrouch(const Pose& pose)
         {
             auto world_camera = CreationEngineSingletonManager::GetSceneGraphRoot()->worldCamera;
@@ -2047,8 +2073,11 @@ namespace body
                 const float real = HeadPosition(world_camera).z - g_view_offset.load() - tracking::CameraRootPlace(world_camera->parent).z; // (fix147: as the head's)
                 drop += std::min(0.0f, real);
             }
-            drop = std::clamp(drop, -1.2f, 0.0f);
-            if (drop > -0.005f) {
+            // (fix216) Your Body height on top of the crouch (0: as before; the crouch's drop is never above 0). The crouch's own view
+            // lowering (UpdateCrouch, measured on the animated pose) leaves it out, so crouched the body keeps the same height against your
+            // view as standing. Kept to the crouch's own floor, and at most the setting's 10 cm up.
+            drop = std::clamp(drop + BodyHeightOffset(), -1.2f, 0.10f);
+            if (std::abs(drop) < 0.005f) {
                 return;
             }
             auto pelvis = pose.GameWorld(g_bones.pelvis);
@@ -4857,11 +4886,56 @@ namespace body
             return pivot + (at->position - pivot) * w;
         }
 
+        // (fix216) "Hide upper neck": the upper neck (C_Neck1) drawn at no size for this update, as the head is (the neck's base, C_Neck,
+        // and the collarbones stay, so a suit's collar is kept; everything under it, the head, was hidden already). Unlike the head its
+        // own size is put back right after the engine's update (AfterFrame): the bones' places are worked out by then, and the next frame's
+        // crouch reads the head bone's height through it. Only here, so only while the body is shown in first person (as the head).
+        int   g_neck1_hidden{ -1 };    // the bone hidden in this update (-1: none)
+        float g_neck1_scale{ 1.0f };   // ...and its own size, to put back
+
+        void HideUpperNeck(const Pose& pose)
+        {
+            g_neck1_hidden = -1;
+            const int n1   = g_bones.neck1;
+            if (!GameFlow::gStore.internalSettings.hideUpperNeck || n1 < 0 || n1 >= pose.count || n1 == g_bones.neck) {
+                return;
+            }
+            const float s  = pose.local[n1].scale;
+            g_neck1_scale  = std::isfinite(s) && s > 0.0f ? s : 1.0f;
+            pose.local[n1].scale = 0.0f;
+            g_neck1_hidden = n1;
+            static bool told = false;
+            if (!told) {
+                told = true;
+                spdlog::info("[BodyIK] (fix216) the upper neck (C_Neck1, bone {}) drawn at no size with the head while the body is shown (Hide upper "
+                             "neck); the neck's base and the collarbones kept",
+                    n1);
+            }
+        }
+
+        // (As the ladder's head: put back only into the same pose array; an update that made its storage anew, a change of what is worn,
+        // would have freed the old one. Read as ReadPose reads it; under AfterFrame's guard.)
+        void ShowUpperNeckAgain(const Pose& pose)
+        {
+            const int n1 = g_neck1_hidden;
+            g_neck1_hidden = -1;
+            if (n1 < 0 || n1 >= pose.count || pose.model == nullptr || pose.local == nullptr) {
+                return;
+            }
+            const auto storage = *reinterpret_cast<std::uint8_t**>(pose.model + 0x10);
+            const auto locals  = storage ? *reinterpret_cast<std::uint8_t**>(storage + 0x08) : nullptr;
+            const auto now     = locals ? *reinterpret_cast<RE::NiTransform**>(locals + 0x10) : nullptr;
+            if (now == pose.local && pose.local[n1].scale == 0.0f) {
+                pose.local[n1].scale = g_neck1_scale;
+            }
+        }
+
         void ApplyIK(const Pose& pose)
         {
             if (g_bones.head >= 0) {
                 pose.local[g_bones.head].scale = 0.0f;
             }
+            HideUpperNeck(pose); // (fix216)
             MeasureHand(pose, g_bones.right, "right");
             MeasureHand(pose, g_bones.left, "left");
             MeasureElbow(pose, g_bones.right, "right");
@@ -5385,6 +5459,8 @@ namespace body
         //   The extra is along the body's forward, not your look (as both of those do), so turning only your head does not swing the
         //   body round: along your look, 0.17 m would put your eyes over a shoulder with the head turned to the side (fix159's cloak in
         //   front of the eye) and a head turn alone would bend the spine sideways by several centimetres.
+        // - (fix216) Your own Body forward / back setting (BodyForwardOffset) is taken off kBodyBackLevel the same way, along the body's
+        //   forward, and your Body height setting lowers or raises the body at the pelvis (ApplyCrouch).
         constexpr float kNeckBehindEyes   = 0.12f;
         constexpr float kBodyBackLevel    = 0.05f;
         constexpr float kBodyBackLookDown = 0.03f;
@@ -5540,7 +5616,8 @@ namespace body
                                     look_down = std::clamp(-ahead.y / n, 0.0f, 1.0f);
                                 }
                             }
-                            const float body_back = kBodyBackLevel + kBodyBackLookDown * look_down;
+                            // (fix216) Less your Body forward / back setting (below 0 moves the body further back; 0: as before).
+                            const float body_back = kBodyBackLevel + kBodyBackLookDown * look_down - BodyForwardOffset();
                             const auto neck    = pose.GameWorld(g_bones.neck).t;
                             auto       delta   = eye - behind * kNeckBehindEyes - forward * body_back - neck;
                             delta.z            = 0.0f;
@@ -5619,9 +5696,105 @@ namespace body
             return use_shifted;
         }
 
+        // (fix216) A bone's place as the pose draws it, but with the head bone at its own size: the head is drawn at no size (ApplyIK),
+        // which puts everything under it (the eyes) at the head bone itself.
+        Xf WorldHeadShown(const Pose& pose, int i, int depth = 0)
+        {
+            Xf local = FromNi(pose.local[i]);
+            if (i == g_bones.head) {
+                local.s = 1.0f;
+            }
+            if (i < pose.top || depth > 64) {
+                return Compose(pose.root, local);
+            }
+            return Compose(WorldHeadShown(pose, pose.parent[i], depth + 1), local);
+        }
+
+        // (fix216) Where the shown body is against your eyes as it is drawn (after the IK), in the body's own frame: centimetres ahead of
+        // your eyes, to their right and above them. Its own eyes (as if its head were shown), the top of its neck (C_Head, where the head
+        // turns), the base of its neck (C_Neck), its chest bone, its shoulder joints; your eyes' height above its feet; your head's pitch,
+        // the game's crouch and your lean (they move these). For choosing Body height and Body forward / back: logged once those have
+        // stayed the same for 1 s after a change (and so 1 s after the body is first posed), and every 2 minutes, at most 40 lines.
+        void LogBodyLayout(const Pose& pose)
+        {
+            static int                                   lines = 0;
+            static bool                                  have_logged = false, have_seen = false;
+            static float                                 logged_h = 0.0f, logged_f = 0.0f, seen_h = 0.0f, seen_f = 0.0f;
+            static std::chrono::steady_clock::time_point seen_at{}, line_at{};
+            if (lines >= 40) {
+                return;
+            }
+            const auto  now = std::chrono::steady_clock::now();
+            const float h   = BodyHeightOffset();
+            const float f   = BodyForwardOffset();
+            if (!have_seen || h != seen_h || f != seen_f) {
+                have_seen = true;
+                seen_h    = h;
+                seen_f    = f;
+                seen_at   = now;
+            }
+            const bool settled  = now - seen_at >= std::chrono::seconds(1);
+            const bool changed  = !have_logged || h != logged_h || f != logged_f;
+            const bool periodic = have_logged && now - line_at >= std::chrono::minutes(2);
+            if (!settled || !(changed || periodic)) {
+                return;
+            }
+            auto* scene        = CreationEngineSingletonManager::GetSceneGraphRoot();
+            auto* world_camera = scene ? scene->worldCamera : nullptr;
+            if (!world_camera) {
+                return;
+            }
+            const glm::vec3 eye = HeadPosition(world_camera);
+            glm::vec3       forward = pose.root.r[1];
+            forward.z               = 0.0f;
+            if (!(glm::length(forward) > 1e-3f)) {
+                return;
+            }
+            forward               = glm::normalize(forward);
+            const glm::vec3 right{ forward.y, -forward.x, 0.0f };
+            const auto      text = [&](const glm::vec3& p) {
+                const glm::vec3 d = p - eye;
+                return std::format("({:+.0f},{:+.0f},{:+.0f})", glm::dot(d, forward) * 100.0f, glm::dot(d, right) * 100.0f, d.z * 100.0f);
+            };
+            const auto at = [&](int i) { return i >= 0 && i < pose.count ? text(pose.GameWorld(i).t) : std::string{ "not found" }; };
+            std::string own_eyes{ "not found" };
+            {
+                const auto l = g_bones.by_name.find("L_Eye");
+                const auto r = g_bones.by_name.find("R_Eye");
+                if (l != g_bones.by_name.end() && r != g_bones.by_name.end() && l->second >= 0 && l->second < pose.count && r->second >= 0 &&
+                    r->second < pose.count) {
+                    const glm::vec3 mid = (Compose(pose.to_world, WorldHeadShown(pose, l->second)).t +
+                                              Compose(pose.to_world, WorldHeadShown(pose, r->second)).t) *
+                                          0.5f;
+                    own_eyes = text(mid);
+                }
+            }
+            float pitch = 0.0f;
+            {
+                const glm::vec3 ahead = -glm::vec3{ tracking::HeadPose()[2] };
+                const float     n     = glm::length(ahead);
+                if (n > 1e-3f && std::isfinite(n)) {
+                    pitch = glm::degrees(std::asin(std::clamp(ahead.y / n, -1.0f, 1.0f)));
+                }
+            }
+            const glm::vec3 feet = Compose(pose.to_world, pose.root).t;
+            have_logged          = true;
+            logged_h             = h;
+            logged_f             = f;
+            line_at              = now;
+            ++lines;
+            spdlog::info("[BodyIK] (fix216) the body against your eyes (cm: ahead of them, to their right, above them; the body's own frame): its own "
+                         "eyes {} (its head is drawn at no size), the top of its neck {}, the base of its neck {}, its chest bone {}, its shoulder "
+                         "joints L {} R {}; your eyes {:.0f} cm above its feet | Body height {:+.0f} cm, Body forward / back {:+.0f} cm | your head "
+                         "pitched {:+.0f} deg, the game's crouch {:.0f} cm, your lean {:.0f} cm",
+                own_eyes, at(g_bones.head), at(g_bones.neck), at(g_bones.chest), at(g_bones.left.biceps), at(g_bones.right.biceps),
+                (eye.z - feet.z) * 100.0f, h * 100.0f, f * 100.0f, pitch, -g_crouch.pelvis_drop * 100.0f, g_lean_applied * 100.0f);
+        }
+
         // Diagnostics and calibration from the engine's result (after the original update).
         void AfterFrame(const Pose& pose)
         {
+            ShowUpperNeckAgain(pose); // (fix216) its own size back now the update has placed the bones
             if (pose.local && g_bones.r_wrist >= 0 && g_bones.r_wrist_node) {
                 // Exact pose -> world transform from this update: synced node world vs engine pose world.
                 const auto engine_wrist = FromNi(pose.world[g_bones.r_wrist]);
@@ -5733,6 +5906,7 @@ namespace body
                         s.speed_min < 1e8f ? s.speed_min : 0.0f, s.speed_max, s.delta_forward, s.delta_side, s.delta_max, s.real_lean);
                     g_steady = Steadiness{};
                 }
+                LogBodyLayout(pose); // (fix216)
             }
         }
 
@@ -6375,7 +6549,8 @@ namespace body
             placement_told = true;
             spdlog::info("[BodyIK] (fix195) the body's neck behind your eyes: {:.2f} m along your look, the body {:.2f} m further back along its "
                          "forward ({:.2f} m in all looking level along the body) and {:.2f} m more times how far you look down ({:.2f} m looking "
-                         "straight down); seated and standing alike",
+                         "straight down); seated and standing alike; (fix216) then moved by your Body height and Body forward / back "
+                         "settings (their own line)",
                 kNeckBehindEyes, kBodyBackLevel, kNeckBehindEyes + kBodyBackLevel, kBodyBackLookDown,
                 kNeckBehindEyes + kBodyBackLevel + kBodyBackLookDown);
         }

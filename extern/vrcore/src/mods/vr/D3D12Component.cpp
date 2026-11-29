@@ -25,6 +25,7 @@
 
 #include "mods/vr/D3D12Component.hpp"
 #include "mods/vr/LaserSight.hpp"
+#include "mods/vr/ScopeSight.hpp"
 #include "nvidia/UpscalerAfrNvidiaModule.h" // (fix179: the DLSS calls' time in a menu's slow frames)
 #include "ModSettings.h"
 
@@ -137,6 +138,11 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
     }
     // (fix148) The gun laser's beam drawn into each picture of the world handed to the headset: the frame being presented, its own camera.
     const OpenXR::Beam own_beam{true, vr->m_presenter_frame_count.load(), false, 0.0f};
+    // (fix213) A full stereo frame whose right view was drawn as the scope's view (the scoped eye), presented some other way (a menu's
+    // panel coming up, a change of eye mode): its picture still gets the eyepiece wherever it goes, and is never kept as the world.
+    const uint32_t     scope_frame   = vr->m_presenter_frame_count.load();
+    const bool         scope_picture_any = vr->native_drawn(scope_frame) && vrmod::ScopeSight::get().is_scope_picture(scope_frame);
+    const OpenXR::Scope scope_mask{scope_picture_any ? 1 : -1, scope_frame, nullptr, Vector4f{}, D3D12_RESOURCE_STATE_PRESENT};
     if (!aer) {
         m_aer.pose_valid[0] = m_aer.pose_valid[1] = false; // (AER again: each eye's pose from its first picture then)
     }
@@ -696,8 +702,8 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 }
             } else {
                 // (No panel image: the old screen that moves with your head.)
-                m_openxr.copy(0, eye_texture.Get(), game_frustum);
-                m_openxr.copy(1, eye_texture.Get(), game_frustum);
+                m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, OpenXR::Beam{}, scope_mask);
+                m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, OpenXR::Beam{}, scope_mask);
             }
             // (fix164) Nothing behind the panel (no world: the main menu, the intro, a loading screen; or none kept yet): a soft light round
             // it in its picture's colours (behind an opaque panel only: the game's whole picture). Not where "Around the panel" was set to
@@ -728,7 +734,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             runtimes::OpenXR::FramePoses fp{};
             const bool     posed  = xr->frame_poses_of(pf, fp);
             // (Its pose known only with its frame's: else this picture is not kept as that eye's, fix136's review.)
-            if (m_openxr.copy(fresh, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam)) {
+            if (m_openxr.copy(fresh, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, scope_mask)) {
                 m_aer.pose[fresh]       = fp.stage[fresh];
                 m_aer.pose_valid[fresh] = posed;
             }
@@ -740,7 +746,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 if (!one_picture) {
                     m_aer.pose_valid[other] = false;
                 }
-                m_openxr.copy(other, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam);
+                m_openxr.copy(other, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, scope_mask);
             }
             if (one_picture) {
                 xr->mono_views = true;
@@ -748,7 +754,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             } else {
                 ++m_aer.two_pictures;
             }
-            if (keep_history) {
+            if (keep_history && !scope_picture_any) {
                 // (One picture for both: kept as mono, from the left eye's copy, as mono keeps it.)
                 write_world_history(eye_texture.Get(), one_picture || fresh == 0, one_picture);
             }
@@ -778,17 +784,25 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             // eye's distance off: in turn with stereo frames it looked like stutter in one eye, fix146's test).
             const uint32_t present_frame = vr->m_presenter_frame_count.load();
             const bool right_drawn = vr->native_drawn(present_frame);
-            const bool left_ok = right_drawn && present_native_left(present_frame);
+            // (fix213) The right view of this frame drawn as the scope's own view (the scoped eye): its picture gets the eyepiece wherever
+            // it goes, and no laser beam (it would be drawn with the eye's lens, not the scope's).
+            const bool scope_picture = right_drawn && vrmod::ScopeSight::get().is_scope_picture(present_frame);
+            const bool left_ok = right_drawn && present_native_left(present_frame, eye_texture.Get());
             const bool left_again = !left_ok && right_drawn && present_native_previous_left(vr, present_frame);
             // (fix148) The game's picture's beam: the right eye's, its camera the left eye's moved by the eyes' distance (the frame's camera,
             // the depth's, is the left eye's); a frame with the right eye's view not drawn has the left eye's camera's picture. Only when
             // the left eye's picture got one too (both eyes or neither, the review: the left eye's last picture again needs its own frame's
             // depth as well).
             auto&      laser          = vrmod::LaserSight::get();
-            const bool beam_both      = laser.beam_ready(present_frame) && (!left_again || laser.beam_ready(m_native.kept_frame));
+            const bool beam_both      = laser.beam_ready(present_frame) && (!left_again || laser.beam_ready(m_native.kept_frame)) && !scope_picture;
             const OpenXR::Beam game_picture_beam{beam_both, present_frame, right_drawn, right_drawn ? vr->m_stereo_eyes_apart.load() : 0.0f};
+            // (fix213) The game's picture: the right view's when it was drawn, else the left view's; the other eye's picture (the left
+            // eye's, when made) for the right eye's magnified crop.
+            const OpenXR::Scope game_picture_scope{right_drawn ? 1 : 0, present_frame, nullptr, Vector4f{}, D3D12_RESOURCE_STATE_PRESENT};
+            const OpenXR::Scope right_scope{right_drawn ? 1 : 0, present_frame, left_ok ? m_native.left.texture.Get() : nullptr,
+                picture_frustum(false, 0), D3D12_RESOURCE_STATE_PRESENT};
             if (!left_ok && !left_again) {
-                m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, game_picture_beam);
+                m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, game_picture_beam, game_picture_scope);
                 vr->m_openxr->mono_views = true;
                 ++m_native.one_picture;
                 vr->m_native_one_picture_run.fetch_add(1);
@@ -797,11 +811,15 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             }
             // (A frame with the left eye's last picture again neither ends nor adds to the run of one-picture frames StereoView counts:
             // a copy missing again and again still comes to one-picture frames three frames on, and is counted then.)
-            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, game_picture_beam);
+            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, game_picture_beam, right_scope);
             m_native.last_at = std::chrono::steady_clock::now();
-            if (keep_history) {
+            // (fix213: a scoped frame's right picture is the scope's magnified view, never the world kept behind a menu: the left eye's
+            // picture kept for both then, as mono keeps its one; with no left picture, nothing kept.)
+            if (keep_history && !scope_picture) {
                 write_world_history((left_ok || left_again) ? m_native.left.texture.Get() : eye_texture.Get(), true, false);
                 write_world_history(eye_texture.Get(), false, false);
+            } else if (keep_history && (left_ok || left_again)) {
+                write_world_history(m_native.left.texture.Get(), true, true);
             }
             // (Once, about 10 s in: both eyes saved for the log, to compare the two views: native_left.jpg and native_right.jpg.)
             if (left_ok && !m_native.snapped && std::chrono::steady_clock::now() - m_native.first_at > std::chrono::seconds(10)) {
@@ -817,17 +835,20 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
         }
     } else if (mono) {
         if (openxr_ready) {
-            m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam);
-            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam);
-            if (keep_history) {
+            // (fix213) Mono's one picture: an eye's magnified scope crop from it (or, a full stereo frame's scope view shown this way, its
+            // eyepiece, and not kept as the world).
+            const OpenXR::Scope mono_scope{scope_picture_any ? 1 : 2, vr->m_presenter_frame_count.load(), nullptr, Vector4f{}, D3D12_RESOURCE_STATE_PRESENT};
+            m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, mono_scope);
+            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, mono_scope);
+            if (keep_history && !scope_picture_any) {
                 write_world_history(eye_texture.Get(), true, true);
             }
         }
     } else if (present_eye == VRRuntime::Eye::LEFT) {
         // OpenXR texture
         if (openxr_ready) {
-            m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam);
-            if (keep_history) {
+            m_openxr.copy(0, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, scope_mask);
+            if (keep_history && !scope_picture_any) {
                 write_world_history(eye_texture.Get(), true, false);
             }
         }
@@ -855,8 +876,8 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
     } else {
         // OpenXR texture
         if (openxr_ready) {
-            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam);
-            if (keep_history) {
+            m_openxr.copy(1, eye_texture.Get(), game_frustum, D3D12_RESOURCE_STATE_PRESENT, own_beam, scope_mask);
+            if (keep_history && !scope_picture_any) {
                 write_world_history(eye_texture.Get(), false, false);
             }
         }
@@ -1909,7 +1930,7 @@ void D3D12Component::OpenXR::destroy_swapchains() {
 }
 
 bool D3D12Component::OpenXR::copy(uint32_t swapchain_idx, ID3D12Resource* resource, const Vector4f& frustum, D3D12_RESOURCE_STATES src_state,
-    const Beam& beam) {
+    const Beam& beam, const Scope& scope) {
     std::scoped_lock _{this->mtx};
 
     auto& vr = VR::get();
@@ -2059,6 +2080,15 @@ bool D3D12Component::OpenXR::copy(uint32_t swapchain_idx, ID3D12Resource* resour
                 const float tangents[4]{frustum[0], frustum[1], frustum[2], frustum[3]};
                 vrmod::LaserSight::get().draw_beam(texture_ctx->commands.cmd_list.Get(), ctx.textures[texture_index].texture, beam.frame, beam.from_left,
                     tangents, beam.eyes_apart);
+            }
+            // (fix213) The scope's eyepiece over it (the scoped eye's view, or a magnified crop), after the beam; the eye images only.
+            if (scope.picture >= 0 && swapchain_idx <= 1 && texture_ctx->commands.cmd_list != nullptr) {
+                const float tangents[4]{frustum[0], frustum[1], frustum[2], frustum[3]};
+                vrmod::ScopeSight::Source same{resource, src_state, {frustum[0], frustum[1], frustum[2], frustum[3]}};
+                vrmod::ScopeSight::Source other{scope.other, scope.other_state,
+                    {scope.other_frustum[0], scope.other_frustum[1], scope.other_frustum[2], scope.other_frustum[3]}};
+                vrmod::ScopeSight::get().draw(texture_ctx->commands.cmd_list.Get(), ctx.textures[texture_index].texture, swapchain_idx, tangents,
+                    scope.frame, scope.picture, same, other, (uint32_t)ctx.textures.size());
             }
             texture_ctx->commands.execute();
 
@@ -5069,7 +5099,7 @@ bool D3D12Component::present_live_world(VR* vr, uint32_t frame, bool mono, bool 
 // eye's view, drawn after it, writes over the same picture), at the eye image's size, with the game's interface over it as the game
 // lays it over its own picture (the layer copied at its composite this frame, MenuLayer): the HUD in both eyes. Into the left eye's
 // image. False: that frame's world picture is not there (its copy not made).
-bool D3D12Component::present_native_left(uint32_t frame) {
+bool D3D12Component::present_native_left(uint32_t frame, ID3D12Resource* right_picture) {
     auto& N = m_native;
     if (m_sprite_batch == nullptr || m_backbuffer_size[0] == 0 || m_backbuffer_size[1] == 0) {
         return false;
@@ -5228,7 +5258,9 @@ bool D3D12Component::present_native_left(uint32_t frame) {
             known ? std::format("{} of {} MB", used >> 20, budget >> 20) : std::string{"not known"});
         N.shown_at_stats = N.shown;
     }
-    if (!m_openxr.copy(0, N.left.texture.Get(), picture_frustum(false, 0), D3D12_RESOURCE_STATE_PRESENT, OpenXR::Beam{vrmod::LaserSight::get().beam_ready(frame), frame, false, 0.0f})) {
+    // (fix213) With the right eye's picture of the frame for the left eye's magnified scope crop (it sees past the scope, not into it).
+    const OpenXR::Scope left_scope{0, frame, right_picture, picture_frustum(false, 1), D3D12_RESOURCE_STATE_PRESENT};
+    if (!m_openxr.copy(0, N.left.texture.Get(), picture_frustum(false, 0), D3D12_RESOURCE_STATE_PRESENT, OpenXR::Beam{vrmod::LaserSight::get().beam_ready(frame), frame, false, 0.0f}, left_scope)) {
         return false;
     }
     // (fix147) The picture kept, with the pose its frame's left eye was drawn and submitted with: shown again if the next frame's left

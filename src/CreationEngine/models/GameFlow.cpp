@@ -76,6 +76,7 @@ namespace GameFlow
         std::atomic<int64_t> g_last_slate_ms{-100000};      // (fix173) the slate's own movie last set up (each frame while it is open)
         std::atomic<int64_t> g_last_workshop_ms{-100000};   // (fix175) build mode's movie last set up (each frame while it is open)
         std::atomic<int64_t> g_last_chargen_ms{-100000};    // (fix203) character creation's movie last set up (each frame while it is open)
+        std::atomic<int64_t> g_last_scope_ms{-100000};      // (fix213) the scope's overlay movie (ScopeMenu) last set up (each frame while aiming a scope)
 
         int64_t now_ms() {
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -680,6 +681,9 @@ namespace GameFlow
         if (hash == "Interface/ChargenMenu.swf"_DJB || hash == "Interface/ChargenMenu_LRG.swf"_DJB) {
             g_last_chargen_ms = now_ms(); // (fix203)
         }
+        if (isScopeMovieHash(hash)) {
+            g_last_scope_ms = now_ms(); // (fix213)
+        }
         if (isSlateButtonsAlone(hash)) {
             // (fix173: the slate's buttons without the slate: counted neither way.)
         } else if (isHudMovieHash(hash)) {
@@ -750,6 +754,7 @@ namespace GameFlow
         if (it != menu_settings.end()) {
             settings.hud_scale = it->second.hud_scale;
             settings.perspective += it->second.perspective;
+            settings.own_scale = true; // (fix214)
         }
         auto isMenu = lastMenuCount() >= 0;
         if(isMenu) {
@@ -916,6 +921,27 @@ namespace GameFlow {
 
     bool isChargenShown(int withinMs) {
         return now_ms() - g_last_chargen_ms.load() < withinMs; // (fix203)
+    }
+
+    bool isScopeMovieHash(uint32_t hash) {
+        return hash == "Interface/ScopeMenu.swf"_DJB || hash == "Interface/ScopeMenu_LRG.swf"_DJB;
+    }
+
+    bool isScopeMenuShown(int withinMs) {
+        return now_ms() - g_last_scope_ms.load() < withinMs; // (fix213)
+    }
+
+    std::string moviesDrawnNow() {
+        // (fix213) The movies set up so far in the census's current second (its names are copies), for the scope's log.
+        std::string out{};
+        std::scoped_lock _{ g_census_mtx };
+        for (const auto& [hash, e] : g_census) {
+            if (!out.empty()) {
+                out += ", ";
+            }
+            out += e.name;
+        }
+        return out.empty() ? std::string{ "none" } : out;
     }
 }
 

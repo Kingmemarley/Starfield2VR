@@ -516,6 +516,34 @@ public:
     // which reach less far up than down, the centred frustum's unseen top trimmed (VR::update_frustums): sharper up and down, but the
     // game's tiled lighting takes each view as centred (lights left out of blocks of the picture: fix138's test, blocky dark patches).
     const ModToggle::Ptr m_symmetric_projection{ModToggle::create(generate_name("SymmetricProjectionV3"), true)};
+    // (fix214) The view's framing on every headset. Square pixels: each eye's picture shaped like the frustum it is drawn with, the same
+    // number of pixels (OpenXR::frame_size). Parallel views: a runtime's views turned from the head (canted displays) drawn facing the
+    // head's way, each widened to cover its lens (OpenXR::shape_views). Field of view limit: each edge of the view drawn this share of the
+    // way out (1 = all of it; black beyond), the picture shrunk with it; applied as resolution changes are (a menu's change once it has
+    // stayed 750 ms and no game menu is shown: m_fov_limit_applied). Simulate canted views: a test (not saved), the located views turned
+    // outward by this many degrees before they are made parallel, as a canted headset reports them.
+    const ModToggle::Ptr m_square_pixels{ModToggle::create(generate_name("SquarePixels"), true)};
+    const ModToggle::Ptr m_parallel_views{ModToggle::create(generate_name("ParallelViews"), true)};
+    const ModSlider::Ptr m_fov_limit{ModSlider::create(generate_name("FieldOfViewLimit"), 0.6f, 1.0f, 1.0f)};
+    const ModSlider::Ptr m_simulate_cant{ModSlider::create(generate_name("SimulateCantedViews"), 0.0f, 20.0f, 0.0f)};
+    std::atomic<float>   m_simulate_cant_applied{0.0f}; // (the test's value once its slider is let go: each change resizes the window)
+    // (fix214, the review) Square pixels and parallel views as applied: a change taken once it has stayed 750 ms and no game menu is shown,
+    // as the sharpness is (each can resize the game's window). (Game thread: when each switch was last seen to change.)
+    std::atomic<bool>    m_square_pixels_applied{true};
+    std::atomic<bool>    m_parallel_views_applied{true};
+    bool                 m_square_pixels_seen{true};
+    bool                 m_parallel_views_seen{true};
+    int64_t              m_square_pixels_since_ms{0};
+    int64_t              m_parallel_views_since_ms{0};
+    int64_t              m_framing_logged_ms{0}; // (the framing log's last line: at most one every 2 s)
+    std::atomic<float>   m_fov_limit_applied{1.0f};
+    std::atomic<float>   m_fov_asked_value{-1.0f};
+    std::atomic<int64_t> m_fov_asked_ms{0};
+    void apply_fov_limit();
+    // (fix214) The framing's log line (the views, their turns, the sizes, the drawn frustums), once at start and when any of it changes.
+    uint64_t m_framing_logged_sig{0};
+    int      m_framing_logs{0};
+    void     log_framing();
     const ModToggle::Ptr m_swap_eyes{ModToggle::create(generate_name("SwapEyes"), false)};
     const ModSlider::Ptr m_eye_separation_scale{ModSlider::create(generate_name("EyeSeparationScale"), 0.0f, 2.0f, 1.0f)};
     const ModCombo::Ptr m_requested_runtime{ModCombo::create(generate_name("RequestedRuntime"), {"Auto (OpenXR first)", "OpenXR", "OpenVR"}, 0)};
@@ -585,6 +613,9 @@ public:
         *m_requested_runtime,
         *m_swap_eyes,
         *m_symmetric_projection,
+        *m_square_pixels,
+        *m_parallel_views,
+        *m_fov_limit,
         *m_eye_separation_scale,
         *m_mono,
         *m_mono_key,

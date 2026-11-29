@@ -21,6 +21,7 @@
 #include "InputBlocker.hpp"
 #include "Haptics.h"
 #include "CreationEngineConstants.h"
+#include "CreationEngineCameraManager.h"
 #include "models/GameFlow.h"
 #include "models/ModSettingsStore.h"
 #include <ModSettings.h>
@@ -780,7 +781,11 @@ namespace MenuPointer
                 } else {
                     // (While a hand points at it, not moved in either eye: GameFlow::dialoguePointing.)
                     eye      = ModConstants::dominantEye == 1 ? 0 : 1;
-                    shift_px = GameFlow::dialoguePointing.load() ? 0.0f : (float)GameFlow::gStore.hudSettings.perspective;
+                    // ((fix214) The setting's pixels as this picture's, as the HUD is moved: CreationEngineCameraManager::HudShiftPixels.)
+                    shift_px = GameFlow::dialoguePointing.load()
+                                   ? 0.0f
+                                   : (float)GameFlow::gStore.hudSettings.perspective *
+                                         CreationEngineCameraManager::HudShiftPixels(1.0f, (int)vr->get_backbuffer_size()[0]);
                 }
             }
             float shift = 0.0f;

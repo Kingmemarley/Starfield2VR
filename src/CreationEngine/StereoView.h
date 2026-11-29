@@ -35,6 +35,11 @@ namespace StereoView
     // The eyes' offset this frame, right eye minus left, in the world camera's parent's space (as its local transform is), from
     // CreationEngineCameraManager::UpdateWorldCamera (the engine frame it is for: the camera is placed only with that frame's).
     void SetEyeDelta(const glm::vec3& right_minus_left, uint32_t frame);
+    // (fix213) The scoped eye this frame (ScopeView): the scope's camera made as the eyes are, its offset from the left eye's camera in
+    // the world camera's parent's space (as the eyes' offset) and its turn from the left eye's camera (glm, as NiMath reads the game's
+    // matrices: the left camera's world turn times it is the scope camera's). The right eye's view is drawn from it in that frame, its
+    // lens narrowed by the magnification (ScopeView::ScopedEyeFor), and its picture gets the eyepiece (vrcore's ScopeSight).
+    void SetScopeCamera(const glm::vec3& offset, const glm::mat3& turn, uint32_t frame);
     // A render graph run (before: starting; else ended): the right eye's history list's cut flag cleared after the frame (fix136).
     void OnGraph(const char* name, bool before);
     // The view is the right eye's (a frame's view list).

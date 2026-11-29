@@ -16,6 +16,7 @@
 #include "GloveHighlight.h"
 #include "HandGrab.h"
 #include "MuzzleFire.h"
+#include "ScopeView.h"
 #include "body/BodyIK.h"
 #include "models/GameFlow.h"
 #include "models/ModSettingsStore.h"
@@ -187,6 +188,9 @@ namespace GunSight
             // (fix148) Its length a setting (0.30 m: about 6 inches seen, fading on from there to nothing), to the dot when that
             // is nearer. Drawn into the pictures in the eye's axes (as the line), hidden by the gun and anything nearer; the headset's strip
             // the same, only when it could not be (no depth).
+            // (fix213) While a scope's eyepiece is shown (ScopeView) no beam and no dot: the scope has its crosshair. The line's readings go on
+            // (the scope is magnified about where they say the shots land).
+            const bool      scoped   = ScopeView::EyepieceShown();
             const float     shown    = std::clamp(GameFlow::gStore.internalSettings.gunLaserBeamLength, 0.05f, 2.0f);
             const float     length   = fresh && hit ? std::clamp(at, 0.05f, shown) : shown;
             const glm::vec3 beam_end = beam_start + beam_way * length;
@@ -195,7 +199,7 @@ namespace GunSight
             const glm::vec3 beam_from = beam_start - eye;
             const float     bs[3]{ glm::dot(beam_from, right) * scale, glm::dot(beam_from, up) * scale, glm::dot(beam_from, ahead) * scale };
             const float     bd[3]{ glm::dot(beam_way, right), glm::dot(beam_way, up), glm::dot(beam_way, ahead) };
-            if (beam && std::isfinite(beam_start.x) && std::isfinite(beam_end.x) && std::isfinite(bs[0]) && std::isfinite(bd[0])) {
+            if (beam && !scoped && std::isfinite(beam_start.x) && std::isfinite(beam_end.x) && std::isfinite(bs[0]) && std::isfinite(bd[0])) {
                 vr->set_laser_beam(true, s, e);
                 vr->set_laser_beam_view(true, bs, bd, length * scale, vr->m_engine_frame_count.load());
             } else {
@@ -208,7 +212,7 @@ namespace GunSight
             // (No dot: it meets nothing; the last reading, kept, met nothing; or no reading yet in the laser's first second. No reading for
             // longer: the gun sight's distance, as before.)
             const bool starting = !g_had_reading && clock_now - g_laser_started_at < std::chrono::seconds(1);
-            if ((fresh && !hit) || (!fresh && recent && !g_last_reading_hit) || (!fresh && !recent && starting)) {
+            if (scoped || (fresh && !hit) || (!fresh && recent && !g_last_reading_hit) || (!fresh && !recent && starting)) {
                 vr->set_reticle(false, hand, distance, kLaserDotDegrees);
             } else {
                 vr->set_reticle(true, hand, std::max(at, 0.2f), kLaserDotDegrees, o, d, runtimes::OpenXR::sprite_laser_dot);
@@ -350,7 +354,12 @@ namespace GunSight
         vr->set_laser_ray(false);
         vr->set_laser_beam(false);
         vr->set_laser_beam_view(false);
-        vr->set_reticle(true, hand, distance, kDotDegrees, o, d, 0);
+        // (fix213) No dot while a scope's eyepiece is shown (ScopeView): the scope has its crosshair.
+        if (ScopeView::EyepieceShown()) {
+            vr->set_reticle(false, hand, distance, kDotDegrees);
+        } else {
+            vr->set_reticle(true, hand, distance, kDotDegrees, o, d, 0);
+        }
         g_shown = true;
     }
 }
