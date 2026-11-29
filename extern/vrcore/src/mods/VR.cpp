@@ -747,12 +747,43 @@ void VR::on_wait_rendering(uint32_t frame_index) {
         // going through AER and mono: video memory over its budget, full stereo at half speed; a helper's research and the review).
         const auto since     = now - m_menu_seen_at;
         const bool held      = full_stereo_requested() && since < std::chrono::seconds(3) && m_d3d12.menu_release_pending();
-        const bool menu_mono = m_mono_in_menus->value() && m_menu_seen_at != std::chrono::steady_clock::time_point{} &&
-                               (since < std::chrono::milliseconds(400) || held);
+        const bool shown     = m_menu_seen_at != std::chrono::steady_clock::time_point{} && (since < std::chrono::milliseconds(400) || held);
+        // (fix209) The setting is also a row of the game's Settings > VR tab, changed with that menu shown. Turned on there: mono at once.
+        // Turned off: from the next menu; this one stays mono until it closes (and through the hold above), so the switch to stereo is
+        // never made inside a menu with its pictures (and the right eye's DLSS let go, fix173) in video memory: it comes as the menu
+        // closes, with the hold above, as always.
+        // (fix210) Menus are in the eye mode you play in by default (MonoInMenus off). A stereo menu needs more video memory than a mono one
+        // (fix126's test: its views' histories 550-750 MB against 290 in mono), so a menu still goes mono, until it closes, when video memory
+        // is short: as it opens with less than kMenuStereoHeadroomMb left under the budget (the memory sample, once a second, is then
+        // still play's), or once the use goes over the budget while it is shown. Mono in a menu also lets the right eye's DLSS go (fix173,
+        // below). Not with mono or AER chosen (their menus are mono anyway), and only where mono can be shown (OpenXR).
+        constexpr uint32_t kMenuStereoHeadroomMb = 768;
+        // (The review) Only started while the menu is really up (the game draws it this frame), not in the moments after it closed, when the
+        // game makes its DLSS instances again and the memory peaks: that would flick to mono and back as a stereo menu closes. A menu
+        // already put in mono stays so through those moments (m_menu_mono).
+        bool memory_mono = false;
+        if (shown && ModSettings::g_internalSettings.showQuadDisplay && !m_mono_in_menus->value() && !m_menu_mono && !m_mono->value() &&
+            !m_aer->value() && get_runtime()->is_openxr()) {
+            const uint32_t used     = m_d3d12.m_mem_used_mb.load();
+            const uint32_t budget   = m_d3d12.m_mem_budget_mb.load();
+            const bool     near_full = !m_menu_was_shown && budget > 0 && used + kMenuStereoHeadroomMb > budget;
+            const bool     over      = m_d3d12.m_mem_over_since_ms.load() != 0;
+            if (near_full || over) {
+                memory_mono = true;
+                if (m_menu_memory_tells++ < 20) {
+                    spdlog::info("[VR] (fix210) {} ({} of {} MB): this menu is shown in mono until it closes (Mono in menus is off)",
+                        near_full ? "a menu opened with video memory near full" : "video memory went over its budget in a menu", used, budget);
+                }
+            }
+        }
+        m_menu_was_shown     = shown;
+        const bool menu_mono = shown && (m_mono_in_menus->value() || m_menu_mono || memory_mono);
         if (menu_mono != m_menu_mono) {
             m_menu_mono = menu_mono;
             if (!m_mono->value()) {
-                spdlog::info("[VR] {}", menu_mono ? "a menu is shown: mono while it is (MonoInMenus)" : "the menu closed: back as in play");
+                spdlog::info("[VR] {}", !menu_mono                 ? "the menu closed: back as in play"
+                                        : m_mono_in_menus->value() ? "a menu is shown: mono while it is (MonoInMenus)"
+                                                                   : "a menu is shown: mono while it is ((fix210) video memory short)");
             }
         }
     }
@@ -783,7 +814,13 @@ void VR::on_wait_rendering(uint32_t frame_index) {
             spdlog::info("[VR] {} from frame {}", aer ? "AER: one eye drawn each frame, each a headset frame of its own (the other eye's last picture with it)"
                                                       : "AER off", frame_index);
         }
-        const bool native = !mono && !aer && m_full_stereo->value() && get_runtime()->is_openxr() && m_native_possible.load();
+        // (fix210, the review) Just after a menu closed (it was last seen under 3 s ago) and until its pictures are let go: no full stereo yet,
+        // the eyes keep taking turns as they did in the menu, so the right eye's view and its histories do not start while the menu's
+        // pictures still take video memory (the hold fix163 gives a mono menu, above, now also for a menu shown in stereo: Mono in menus
+        // off, the default). At most 3 s.
+        const bool menu_tail = m_d3d12.menu_release_pending() && m_menu_seen_at != std::chrono::steady_clock::time_point{} &&
+                               std::chrono::steady_clock::now() - m_menu_seen_at < std::chrono::seconds(3);
+        const bool native = !mono && !aer && m_full_stereo->value() && get_runtime()->is_openxr() && m_native_possible.load() && !menu_tail;
         if (native != m_native_active.load()) {
             m_native_active = native;
             static int told = 0;
@@ -1776,7 +1813,16 @@ VR::FingerState VR::get_finger_state(bool left) const {
         return {};
     }
     const auto in = m_openxr->get_finger_input(left ? VRRuntime::Hand::LEFT : VRRuntime::Hand::RIGHT);
-    return FingerState{in.trigger, in.grip, in.trigger_touch, in.thumb_touch};
+    // (fix208) A trigger the game side keeps for itself now (the shift's LB/RB): given as let go.
+    const bool withheld = m_trigger_withheld[left ? 0 : 1].load();
+    return FingerState{withheld ? 0.0f : in.trigger, in.grip, in.trigger_touch, in.thumb_touch};
+}
+
+float VR::get_trigger_raw(bool left) const {
+    if (!get_runtime()->is_openxr() || !get_runtime()->loaded || m_openxr == nullptr) {
+        return 0.0f;
+    }
+    return m_openxr->get_finger_input(left ? VRRuntime::Hand::LEFT : VRRuntime::Hand::RIGHT).trigger;
 }
 
 namespace {
@@ -2112,7 +2158,9 @@ void VR::on_draw_advanced_ui(int part) {
     if (part == 1 && menu_ui::group("Eye modes and recentring")) {
         m_mono_in_menus->draw("Mono while a game menu is shown");
         menu_ui::hint("Menus run faster in mono and use less video memory; your eye mode comes back as the menu closes (with full stereo, "
-                      "once the menu's pictures are let go: up to 3 s).");
+                      "once the menu's pictures are let go: up to 3 s). Off (the default): menus in the eye mode you play in, except "
+                      "that a menu opened with video memory nearly full (or going over it) is shown in mono. Turned off, it counts from the "
+                      "next menu. Also in the game's Settings > VR tab.");
         if (m_aer_in_button->draw("Include AER in the eye-mode button")) {
             g_framework->request_save_config();
         }

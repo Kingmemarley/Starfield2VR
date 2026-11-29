@@ -8,6 +8,10 @@
 // with a shape cast from the rendered camera, which stays on your head in VR. While the weapon is put
 // away that cast is moved to the right hand and made short and a little wider, so the prompt is for
 // whatever is near the hand. (While a hand aims with the gravity gloves, its cast reaches far and can be held still.)
+// (fix209) With "Target with your hand" on, the cast comes from the hand in play with a weapon out too (the game's own reach and
+// radius, along the hand's pointing ray), and the near cast goes on along that ray to the game's own reach while no grip is
+// squeezed: what is near the hand still comes first, what the hand points at further off when nothing is near. Not in menus,
+// conversations, build mode, the pilot's seat or the hand scanner (its long scan pick is left as it was): as before there.
 namespace PointInteract
 {
     // Hooks the game's interaction pick (Starfield 1.16.236: rva 12e2ed0, found by its signature).
@@ -30,6 +34,9 @@ namespace PointInteract
     // The latest cast made at the hand: its radius (metres, before the height scale), how many such casts there have been
     // (a new count: a new result in the pick), and (steer) the tag of the steer it took (0: it was not steered), read together.
     void LastCast(float& radius, int& count, uint32_t* steer = nullptr);
+    // (fix209) "Target with your hand": the latest cast made at the hand went on along its ray to the game's own reach (what it found
+    // may be far from the hand: a grip's grab waits for a cast near the hand alone, made once the grip is squeezed).
+    bool LastCastReachedOn();
     // Gravity gloves picking as HIGGS does (the object nearest the pointing line, not the first thing a sphere touches): the
     // far cast goes from the hand straight at this point (game world), reaching a little past it, so the floor or a shelf
     // under it cannot get in first, with this radius (metres, before the height scale; the steered casts' own, whatever

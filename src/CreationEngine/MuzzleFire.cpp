@@ -487,13 +487,11 @@ namespace MuzzleFire
             bool        aim = false;
             const auto  player = launch_data ? CreationEngineSingletonManager::GetPlayerRef() : nullptr;
             const bool  by_player = player && *reinterpret_cast<void**>(launch_data + kShooterOffset) == player;
-            if (by_player) {
-                haptics::PlayerFired();
-            }
             // A grenade thrown from the shoulder or a power pushed out (HandActions): the launch data as it came (for the log of
             // the first few grenades, and to tell what is launched).
             const bool    grenade_pending = by_player && HandActions::ThrowPending();
-            const bool    power_moment    = by_player && HandActions::PowerAimActive();
+            // (fix212) Or B's power (aimed along the hand with no weapon out, as the push; with one drawn, as the game aims).
+            const bool    power_moment    = by_player && HandActions::PowerLaunchMoment();
             std::uint8_t  before[HandActions::kLaunchBytes]{};
             if (grenade_pending || power_moment) {
                 CopyLaunchData(before, launch_data);
@@ -501,7 +499,8 @@ namespace MuzzleFire
             // Only with the weapon out: with it put away the hand aims for pointing at things (grenades are left alone). Not a
             // grenade from the shoulder (it goes along the hand's throw, from where the game throws it), nor, just after a power
             // was pushed out, anything that is not the gun's (the power goes along the push).
-            bool not_the_gun = grenade_pending && HandActions::IsThrownLaunch(before);
+            const bool thrown      = grenade_pending && HandActions::IsThrownLaunch(before);
+            bool       not_the_gun = thrown;
             if (!not_the_gun && power_moment) {
                 const auto gun  = static_cast<std::uint64_t>(HandGrab::WeaponInHandsForm());
                 bool       mine = false;
@@ -511,6 +510,18 @@ namespace MuzzleFire
                     mine = value == gun;
                 }
                 not_the_gun = !mine;
+                // (fix212, the review) The first launches in a power's moment: whether the gun's form is in them (a power's launch carrying it
+                // would be taken for the gun's and sent along the barrel).
+                static std::atomic<int> s_power_logs{ 0 };
+                if (s_power_logs.fetch_add(1) < 2) {
+                    spdlog::info("[MuzzleFire] (fix212) a launch in a power's moment: the gun in your hands {:x}, its form in the launch data: {} "
+                                 "({})",
+                        gun, mine ? "yes" : "no", mine ? "taken as the gun's shot" : "left the game's way, as the power's");
+                }
+            }
+            // (fix212) The gun's kick and the body's shot (haptics::PlayerFired) for the gun's launches and thrown grenades, not for a power's.
+            if (by_player && !(power_moment && not_the_gun && !thrown)) {
+                haptics::PlayerFired();
             }
             const bool aiming = by_player && !not_the_gun && tracking::AimingWithHand() && vr->is_using_controllers() && GameFlow::isWeaponDrawn();
             if (aiming && !ModConstants::shootFromMuzzle) {

@@ -23,6 +23,12 @@ namespace tracking
     // Hand interaction is on this frame (weapon put away, in first person, no menu): the game's
     // interaction pick is made around the right hand (PointInteract).
     bool HandInteract();
+    // (fix209) "Target with your hand" is on this frame (the setting, in first person, no menu, conversation, build mode, pilot's seat,
+    // hand scanner or flat screen): the game's interaction pick comes from the hand's pointing ray, weapon out or not (PointInteract).
+    bool TargetWithHand();
+    // (fix209) ...and hand interaction's near cast may go on along that ray to the game's own reach: no grip squeezed and nothing held
+    // in a hand (a grip's grab, the gloves, climbing and holding people decide from what is near the hand alone, as before).
+    bool HandCastReachesOn();
     // A controller's pointing ray in game world space (starts just in front of the controller); right by default.
     bool HandRayWorld(glm::vec3& origin, glm::vec3& direction, bool left = false);
     // The gravity gloves' pointing line (stage space, or game world): `line` 0 the hand's (the controller's pointing ray,

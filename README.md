@@ -61,6 +61,8 @@ licensed.
   mouth to eat it.
 - **Pick up weapons**: hold a weapon and pull the trigger to equip it.
 - **Hand interaction**: with your weapon put away, the "Take / Open / Talk" prompt is for whatever is near your hand.
+  With Settings > VR > "Target with your hand" (on by default), the prompt is always for what your hand points at,
+  also with a weapon out, never for what your head looks at.
 - **Melee by swinging**: swing your fist, blade or gun hard to hit what it passes through.
 - **Throw your melee weapon** (lightsaber style) and call it back. Guide it in the air with the trigger.
 - **Dual wielding**: a melee weapon in your left hand as well.
@@ -76,8 +78,8 @@ licensed.
 **Menus**
 - Point at a menu with either controller and pull the trigger to click. The thumbstick scrolls.
 - The left thumbstick can also move through menus the way a gamepad does.
-- A **VR tab** in the game's own Settings menu with the main VR settings: eye mode, sharpness, recentring, body,
-  turning, left-handed, face buttons, vibration, HUD size and climbing.
+- A **VR tab** in the game's own Settings menu with the main VR settings: eye mode, mono in menus, sharpness, recentring,
+  body, turning, left-handed, target with your hand, the gun sight, face buttons, vibration, HUD size and climbing.
 - The mod's own settings window (**F11**): in the headset on a panel of its own, used with a controller's pointer; on the
   monitor with the mouse: everything else, by feature.
 
@@ -108,18 +110,18 @@ bindings for it but nobody has confirmed them yet. Please report how your setup 
 | - | - | - | - |
 | **Meta Quest 3** (Touch controllers) | Virtual Desktop (VDXR) | Developed and tested | The reference setup. The left menu button opens the Data menu. |
 | **Meta Quest 2 / 3** (Touch) | Meta Quest Link (Meta's OpenXR runtime) | Should work, not tested | As with VDXR. |
-| **Meta Quest 2 / 3** (Touch) | SteamVR (Steam Link, or Virtual Desktop in SteamVR mode) | Reported | SteamVR keeps the left menu button for its dashboard: open the Data menu with the **right controller at your right temple + a right stick click**. If the controllers do nothing at all, **turn off Steam Input for Starfield** (Steam > Starfield > Properties > Controller > Disable Steam Input). Using VDXR or Quest Link instead avoids both. |
-| **PlayStation VR2** (Sense controllers) | SteamVR | Reported | The PS button is SteamVR's: open the Data menu with the right temple + right stick click, or bind Options to the mod's **SystemButton** in SteamVR's controller bindings ([how](CONTROLS.md#when-the-menu-button-does-nothing-steamvr-playstation-vr2)). |
+| **Meta Quest 2 / 3** (Touch) | SteamVR (Steam Link, or Virtual Desktop in SteamVR mode) | Reported | SteamVR keeps the left menu button for its dashboard: open the Data menu with the **shift: hold X and Y together, then press A** (the triggers there: LB / RB). If the controllers do nothing at all, **turn off Steam Input for Starfield** (Steam > Starfield > Properties > Controller > Disable Steam Input). Using VDXR or Quest Link instead avoids both. |
+| **PlayStation VR2** (Sense controllers) | SteamVR | Reported | The PS button is SteamVR's: open the Data menu with the shift (hold the left square and triangle together, then press cross), or bind Options to the mod's **SystemButton** in SteamVR's controller bindings ([how](CONTROLS.md#when-the-menu-button-does-nothing-steamvr-playstation-vr2)). |
 | **Pimax Dream Air** (Valve Index controllers) | Pimax Play's OpenXR runtime | Reported | **Turn passthrough off** in Pimax Play, or the headset shows a black screen. The Index's system button opens the Data menu; its **trackpad press** is LB/RB; the grip counts at a normal squeeze. |
-| **Valve Index** (Index controllers) | SteamVR | Not tested | SteamVR keeps the system button: use the right temple + right stick click for the Data menu. Trackpad press = LB/RB. |
-| **Steam Frame** (Steam Frame controllers) | SteamVR | Not tested | Its own bindings: A/B/X/Y on the right controller as printed, bumpers = LB/RB, the left D-pad, View = Back, Menu = Data menu. |
+| **Valve Index** (Index controllers) | SteamVR | Not tested | SteamVR keeps the system button: use the shift for the Data menu (hold the left A and B together, then press the right A). Trackpad press = LB/RB. |
+| **Steam Frame** (Steam Frame controllers) | SteamVR | Not tested | Its own bindings: A/B/X/Y on the right controller as printed, bumpers = LB/RB, the left D-pad, View = Back in menus, Menu = Data menu. |
 | Vive wands, Windows Mixed Reality | SteamVR / WMR | Not tested | Bindings exist; their click grips count as a full squeeze. |
 
 **Settings every setup needs:**
 - Starfield **1.16.244 (Steam)**; your headset's software set as the active **OpenXR runtime**.
 - In the game: **Display Mode: Windowed** (required: full screen gives a black screen) and **Frame Generation off**. DLSS recommended.
 - **Pimax:** passthrough off.
-- **SteamVR:** the Data menu by the right temple + right stick click; Steam Input off for Starfield if the controllers do nothing.
+- **SteamVR:** the Data menu by the shift (hold X and Y, then press A); Steam Input off for Starfield if the controllers do nothing.
 - **VectorXR:** keep its Frame Generation off for Starfield for now (it can hang the graphics card when it switches on).
 - Controllers without thumbrests (Index, Frame, Vive, WMR) get LB/RB from the trackpad press (Index) or the bumpers (Frame); on
   any controller the gestures also work (grenade from your shoulder, palm push for powers, scanner at your right temple).
@@ -144,7 +146,7 @@ Make your headset's software the active OpenXR runtime:
 - **Virtual Desktop**: in the streamer's settings, choose VDXR as the OpenXR runtime.
 - **Meta Quest Link**: Meta Quest Link app > Settings > General > OpenXR Runtime > set as active.
 - **SteamVR**: SteamVR Settings > OpenXR > set SteamVR as the OpenXR runtime. SteamVR keeps Touch's left menu button (and Index's system
-  button) for its own dashboard: open the Data menu with the right controller at your right temple + right stick click (see
+  button) for its own dashboard: open the Data menu with the shift: hold X and Y together, then press A (see
   [CONTROLS.md](CONTROLS.md#when-the-menu-button-does-nothing-steamvr-playstation-vr2)).
 
 ### 3. Copy the two files
@@ -200,12 +202,21 @@ there, copy them into the game folder by hand.
 5. **The VR tab: the main VR settings.** Pause > Settings > **VR** (also from the main menu's Settings), used with the
    controllers like the rest of the game's Settings:
    - **Recentring**: Recenter now, Recenter after loading screens.
-   - **View**: Eye mode, Sharpness (resolution).
+   - **View**: Eye mode, Mono in menus (off by default: menus stay in stereo when you play in stereo, which costs more video
+     memory and fps in menus; on: menus show one picture for both eyes, lighter), Sharpness (resolution).
    - **Body**: Body and motion controls; Seat: view at the body's eyes (sitting in a chair or the pilot's seat of a landed
      ship, your view starts at your seated body's eyes; leaning more than 15 cm from where you sat is held back softly, never
      past 30 cm).
    - **Turning**: Turn mode, Snap angle, Smooth turn speed.
-   - **Controllers**: Left-handed, Face buttons as printed, Thumbrests as LB/RB (off by default), Controller vibration, Vibration strength.
+   - **Controllers**: Left-handed, Target with your hand (on by default: below), Gun sight (Laser by default: the red
+     beam from your gun and its dot where shots go; Dot only: just the dot; Off: nothing, use the game's crosshair, Settings >
+     Interface), Face buttons as printed, Thumbrests as LB/RB (off by default), B in play (Grenade by default, or Power),
+     Controller vibration, Vibration strength.
+   - **Target with your hand**: on (the default), the "Take / Open / Talk" prompt is always for what your main hand points at (the left one
+     when left-handed), out to the game's own reach, also with a weapon out: never for what your head looks at. What is near
+     your hand still comes first. While you squeeze a grip (a grab, the gravity gloves, climbing) only what is near your hand
+     counts, as before. Off: with your weapon put away the prompt is for what is near your hand, with a weapon out for what
+     your head looks at. Menus, conversations, build mode, the pilot's seat and the hand scanner stay as they are.
    - **HUD**: HUD size. **Climbing**: Climb with your hands, Climbing pull.
 
    The game's Defaults button resets every row of that tab to the mod's defaults, the eye mode (Full stereo) and the
@@ -235,8 +246,11 @@ there, copy them into the game folder by hand.
 
    - The eye mode "Stereo, eyes take turns" is cheaper than full stereo, but each eye gets a new picture only every other
      frame.
-   - Menus are shown in mono by default (F11 > Advanced > "Mono while a game menu is shown"), and the mode goes back when
-     the menu closes.
+   - Menus are shown in the eye mode you play in by default: in stereo when you play in stereo (full stereo's eyes take
+     turns in menus; AER shows menus in mono either way). That costs more video memory and gives fewer fps in menus than
+     mono. A menu opened with video memory nearly full (less than about 0.75 GB left), or going over it, is shown in mono
+     anyway. For mono in every menu (lighter, more fps in menus), turn on Settings > VR > "Mono in menus" (also F11 >
+     Advanced > "Mono while a game menu is shown"); turned off again, it counts from the next menu.
    - When video memory is full, a switch to a heavier mode (from mono to stereo or AER, or to full stereo) is refused and you
      feel **two short buzzes**. Try again a few seconds later. A switch to a lighter mode is always made.
    - Mono and AER need OpenXR.
@@ -259,18 +273,18 @@ The full guide is in **[CONTROLS.md](CONTROLS.md)**. The basics (default layout)
 | Input | What it does |
 | - | - |
 | Left thumbstick | Move. Click: sprint |
-| Right thumbstick | Turn (snap 45 degrees by default). Click: melee |
+| Right thumbstick | Turn (snap 45 degrees by default). Up: jump, down: crouch (on foot, with "Level view" on). Click: melee |
 | Right trigger | Fire |
 | Right grip | Aim (weapon out). Grab (weapon put away) |
 | Left grip | Grab. Hold it for combos |
 | Right **A** | Use / activate / talk. In menus: select |
-| Right **B** | Sneak. In menus: back |
+| Right **B** | Grenade: hold to ready it (in your hand while no weapon is out), let go to throw it with your swing (or your power, with Settings > VR > "B in play: Power": aimed with your hand when no weapon is out). In menus: back. (With "Level view" off: sneak) |
 | Left **X** | Reload. Hold: put weapons away or draw them. In menus: drop, transfer |
-| Left **Y** | Jump. In the air: boost pack. In menus: favorite |
+| Left **Y** | Hand scanner on or off. In menus: favorite. (With "Level view" off: jump) |
 | Left thumbrest (touch) | Hand scanner on or off. Only with Settings > VR > "Thumbrests as LB/RB" on (off by default) |
 | Right thumbrest (rest your thumb) | Grenade button. Lift your thumb to throw. Only with "Thumbrests as LB/RB" on |
-| Left menu button | Data menu. With the left grip held: switch first / third person |
-| Right controller at your right temple + right stick click | Data menu (in the Data menu: the pause menu). Works on every headset, also where the menu button doesn't reach the game (for example SteamVR) |
+| Left menu button | Data menu. With the left grip held, in menus: the menu's View. First / third person can't be switched from the controllers |
+| Left **X** + **Y** held together (the shift) | While held: right **A** = Data menu (in the Data menu: the pause menu), left / right trigger = LB / RB, right stick = D-pad, right **B** = nothing. Works on every headset, also where the menu button doesn't reach the game (for example SteamVR). A lone X or Y waits about 0.1 s |
 | Palm pushed out, grip held | Your power |
 | Right grip behind right shoulder | Take a grenade, throw it with your arm |
 | Trigger at left / right temple | Flashlight / hand scanner |
@@ -315,9 +329,10 @@ Some defaults worth knowing:
 | Face buttons as printed | On (off: the old layout) | Settings > VR |
 | Alternative joy layout | Off | F11 > Advanced > Controller layout and vibration |
 | Left-handed | Off | Settings > VR |
+| Target with your hand | On | Settings > VR (also F11 > Advanced > Hands) |
 | Eye mode | Full stereo | Settings > VR |
 | Include AER in the eye-mode button | Off | F11 > Advanced > Eye modes and recentring |
-| Mono while a game menu is shown | On | F11 > Advanced > Eye modes and recentring |
+| Mono in menus | Off (menus in your eye mode; mono when video memory is nearly full) | Settings > VR (also F11 > Advanced > Eye modes and recentring) |
 | Sharpness (resolution scale) | 1.0 | Settings > VR |
 | Menu size / distance in the headset | 1.1 m tall / 1.75 m | F11 > Main |
 | Favorites wheel | On | F11 > Advanced > Aiming, powers and grenades |
@@ -326,7 +341,7 @@ Some defaults worth knowing:
 | Impact melee | On (2.2 m/s, instant hits) | F11 > Advanced > Melee and throwing |
 | Powers by pushing your palm | On (1.5 m/s) | F11 > Advanced > Aiming, powers and grenades |
 | Grenades from your shoulder | On | F11 > Advanced > Aiming, powers and grenades |
-| Gun sight, with its laser | On | F11 > Advanced > Aiming, powers and grenades |
+| Gun sight, with its laser | On (Laser) | Settings > VR > "Gun sight": Laser / Dot only / Off (also F11 > Advanced > Aiming, powers and grenades) |
 | The grips as LB and RB in the scanner (also the star map, build mode and character creation) | On | F11 > Advanced > Conversations, the scanner and menus |
 | Recenter after loading screens | On | Settings > VR |
 | HUD size | 40% | Settings > VR |
@@ -405,8 +420,8 @@ extra headset frames from the game's. It has had a first test with this mod (Que
   headset the mod says so at the top of the game window for the first 30 seconds, and in F11.)
 - **The controllers do nothing in the game (SteamVR).** Turn off Steam Input for Starfield (Steam > Starfield > Properties >
   Controller > Disable Steam Input), then restart the game.
-- **The Data menu does not open with the menu button** (SteamVR, PlayStation VR2): hold the right controller beside your
-  right temple and click the right thumbstick. See
+- **The Data menu does not open with the menu button** (SteamVR, PlayStation VR2): hold left X and Y together, then press the
+  right A (the triggers there are LB and RB, the right stick the D-pad). See
   [CONTROLS.md](CONTROLS.md#when-the-menu-button-does-nothing-steamvr-playstation-vr2).
 
 ---

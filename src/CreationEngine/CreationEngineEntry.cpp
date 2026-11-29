@@ -303,6 +303,12 @@ void CreationEngineEntry::apply_thumbrests(const char* where)
     spdlog::info("[Buttons] (fix205) thumbrests as LB/RB {} ({})", m_thumbrests_as_shoulders->value() ? "on" : "off: they send nothing", where);
 }
 
+void CreationEngineEntry::apply_b_button(const char* where)
+{
+    GameFlow::gStore.internalSettings.bButtonPower = m_b_button_power->value();
+    spdlog::info("[Buttons] (fix211) B in play: {} ({})", m_b_button_power->value() ? "your power (LB + RB, as the palm push)" : "the grenade (RB)", where);
+}
+
 void CreationEngineEntry::apply_comfort_settings()
 {
     auto& s = GameFlow::gStore.internalSettings;
@@ -315,6 +321,7 @@ void CreationEngineEntry::apply_comfort_settings()
     s.hapticGameRumble = m_haptic_game_rumble->value();
     s.handInteract = m_hand_interact->value();
     s.handReach = m_hand_reach->value();
+    s.targetWithHand = m_target_with_hand->value(); // (fix209)
     s.impactMelee = m_impact_melee->value();
     s.meleeSwingSpeed = m_melee_swing_speed->value();
     s.meleeInstantHits = m_melee_instant_hits->value();
@@ -498,10 +505,16 @@ void CreationEngineEntry::set_vr_tab_rows()
         r.set_index = [choose](uint32_t index) { return choose(static_cast<int>(index), "the game's Settings > VR tab"); };
         r.reset     = [choose] { choose(0, "the game's Settings > VR tab (Defaults)"); };
         r.describe  = [] {
-            std::string text = "Full stereo: real depth, the heaviest (the world drawn twice a frame). Eyes take turns: depth, cheaper, each eye "
-                               "a new picture every other frame. Mono: no depth, the most fps. AER: one eye drawn a frame, light and smooth. "
-                               "Shown once you close the menu (the game's menus are shown in mono). The left grip held + a right stick click "
-                               "switches between stereo and mono too.";
+            // ((fix209) The menus' own eye mode as the Mono in menus row below has it.)
+            std::string text = std::string{ "Full stereo: real depth, the heaviest (the world drawn twice a frame). Eyes take turns: depth, "
+                                            "cheaper, each eye a new picture every other frame. Mono: no depth, the most fps. AER: one eye drawn "
+                                            "a frame, light and smooth. " } +
+                               (VR::get()->m_mono_in_menus->value()
+                                       ? "Shown once you close the menu (the game's menus are shown in mono: Mono in menus)."
+                                       : "Stereo is shown in menus too, unless video memory is short (Mono in menus is off, from the next "
+                                         "menu after turning it off; in menus full stereo's eyes take turns, AER shows menus in mono, and a "
+                                         "menu opened with video memory nearly full, or going over it, is shown in mono).") +
+                               " The left grip held + a right stick click switches between stereo and mono too.";
             // (Its last refusal, while recent: worded as past, since the tab is built anew only as it is opened or changed.)
             if (const std::string refusal = VR::get()->eye_mode_refusal(); !refusal.empty()) {
                 text += " " + refusal;
@@ -509,6 +522,33 @@ void CreationEngineEntry::set_vr_tab_rows()
             return text;
         };
         r.rebuild   = true;
+        rows.push_back(std::move(r));
+    }
+    {
+        // (fix209) The VR module's MonoInMenus (the same setting as F11 > Advanced > Eye modes and recentring): read by the VR module each
+        // frame on the frame step's thread (VR::on_wait_rendering), where its mono or the play mode is changed only at the start of a left
+        // and right pair, so the menu's checkbox (its value set by the tab's handler) needs nothing else; its log line on the frame step's
+        // thread (on_frame_thread). The eye mode's description says what the menus show, so the tab is built again after a change. Turned
+        // off inside a menu (this one), it counts from the next menu: this one stays mono until it closes (VR.cpp, the review), so stereo
+        // never starts with a menu's pictures in video memory.
+        Row r{};
+        r.kind        = Kind::Checkbox;
+        r.text        = "Mono in menus";
+        // ((fix210) Off by default; a menu opened with video memory nearly full is still shown in mono: VR.cpp.)
+        r.description = "Off (the default): menus stay in stereo when you play in stereo (full stereo's eyes take turns in menus; AER shows "
+                        "menus in mono either way), with depth, but fewer fps and more video memory in menus. A menu opened with video "
+                        "memory nearly full is still shown in mono. Turned off, it counts from the next menu. On: the game's menus show one "
+                        "picture for both eyes, lighter: more fps and less video memory in menus.";
+        r.toggle      = vr->m_mono_in_menus.get();
+        r.apply       = later([] {
+            static std::atomic<int> s_logged{ 0 };
+            if (s_logged.fetch_add(1) < 30) {
+                spdlog::info("[VR] (fix209) mono in menus {} (the game's Settings > VR)", VR::get()->m_mono_in_menus->value()
+                                                                                              ? "on: menus in mono"
+                                                                                              : "off: from the next menu, menus in the eye mode you play in");
+            }
+        });
+        r.rebuild     = true;
         rows.push_back(std::move(r));
     }
     {
@@ -606,10 +646,54 @@ void CreationEngineEntry::set_vr_tab_rows()
         rows.push_back(std::move(r));
     }
     {
+        // (fix209) The game's interaction pick from the hand's pointing ray in play, weapon out or not (PointInteract).
+        Row r{};
+        r.kind        = Kind::Checkbox;
+        r.text        = "Target with your hand";
+        r.description = "On (the default): the Take / Open / Talk prompt is always for what your hand points at (your main hand: the left one when "
+                        "left-handed), out to the game's own reach, also with a weapon out, never for what your head looks at. What is "
+                        "near your hand still comes first. Off: with your weapon put away the prompt is for what is near your hand, with "
+                        "a weapon out for what your head looks at. Menus, conversations and the hand scanner stay as they are.";
+        r.toggle      = m_target_with_hand.get();
+        r.apply       = comfort;
+        rows.push_back(std::move(r));
+    }
+    {
+        // (fix209) The gun sight as one stepper over F11's two settings (GunSight, GunLaser: the same objects, both saved as before, so the
+        // F11 menu and this tab stay in step): Laser (both on, the default), Dot only (the sight without its beam), Off. The two switches
+        // are set by the tab's handler as a checkbox row's are; the mod's settings from them on the frame step's thread (comfort), and a
+        // sight turned back on is set up again there (as F11 does: a setup the game stopped last time is tried once more).
+        const auto set_sight = [this](uint32_t index, const char* where) {
+            const bool was_on            = m_gun_sight->value();
+            m_gun_sight->value()         = index != 2;
+            m_gun_laser->value()         = index == 0;
+            if (!was_on && m_gun_sight->value()) {
+                on_frame_thread([] { VR::get()->retry_reticle(); });
+            }
+            static std::atomic<int> s_logged{ 0 };
+            if (s_logged.fetch_add(1) < 30) {
+                spdlog::info("[GunSight] (fix209) {} ({})", index == 0 ? "the laser and its dot" : (index == 1 ? "the dot only" : "off"), where);
+            }
+            return true;
+        };
+        Row r{};
+        r.kind        = Kind::Stepper;
+        r.text        = "Gun sight";
+        r.description = "Laser (the default): a red beam from your gun and its dot where your shots go. Dot only: just the dot. Off: "
+                        "nothing; use the game's own crosshair (Settings > Interface > Crosshair). More in the F11 menu (Advanced > Aiming).";
+        r.options     = { "Laser", "Dot only", "Off" };
+        r.get_index   = [this] { return !m_gun_sight->value() ? 2u : (m_gun_laser->value() ? 0u : 1u); };
+        r.set_index   = [set_sight](uint32_t index) { return index <= 2 && set_sight(index, "the game's Settings > VR tab"); };
+        r.reset       = [set_sight] { set_sight(0, "the game's Settings > VR tab (Defaults)"); };
+        r.apply       = comfort;
+        rows.push_back(std::move(r));
+    }
+    {
         Row r{};
         r.kind        = Kind::Checkbox;
         r.text        = "Face buttons as printed";
         r.description = "On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). "
+                        "In play with Level view on, B is the grenade and Y the hand scanner (the right stick jumps and crouches). "
                         "Off: the old layout (left X = B, left Y = X, right B = Y).";
         r.toggle      = m_face_buttons_as_printed.get();
         r.apply       = later([this] {
@@ -627,6 +711,28 @@ void CreationEngineEntry::set_vr_tab_rows()
                         "shoulder).";
         r.toggle      = m_thumbrests_as_shoulders.get();
         r.apply       = later([this] { apply_thumbrests("the game's Settings > VR"); });
+        rows.push_back(std::move(r));
+    }
+    {
+        // (fix211) "B in play": Grenade (the default) or Power, one stepper over its toggle (BButtonPower), set by the tab's handler as a
+        // checkbox row's is; the mod's setting from it on the frame step's thread.
+        Row r{};
+        r.kind        = Kind::Stepper;
+        r.text        = "B in play";
+        r.description = "With Level view on and the face buttons as printed, in play: Grenade (the default): hold B to ready a grenade (it shows "
+                        "in your hand when no weapon is out), let go to throw it with your swing. Power: B uses your power, aimed with your hand "
+                        "when no weapon is out (as pushing your palm), else as the game aims. In menus B is back either way.";
+        r.options     = { "Grenade", "Power" };
+        r.get_index   = [this] { return m_b_button_power->value() ? 1u : 0u; };
+        r.set_index   = [this](uint32_t index) {
+            if (index > 1) {
+                return false;
+            }
+            m_b_button_power->value() = index == 1;
+            return true;
+        };
+        r.reset       = [this] { m_b_button_power->value() = false; };
+        r.apply       = later([this] { apply_b_button("the game's Settings > VR"); });
         rows.push_back(std::move(r));
     }
     {
@@ -724,6 +830,8 @@ void CreationEngineEntry::log_comfort_settings()
     spdlog::info("[QuickTest] (fix177) build mode as a console {}; (fix178) messages below the middle {}", m_build_console->value(),
         m_messages_block->value());
     spdlog::info("[QuickTest] (fix179) climbing {} (pull x{:.1f})", m_climbing->value(), m_climb_pull->value());
+    spdlog::info("[QuickTest] (fix209) target with your hand {}", m_target_with_hand->value() ? "on (the prompt always from your hand's pointing ray)"
+                                                                                              : "off (with a weapon out, the prompt from your head)");
 }
 
 // (fix196) The F11 menu's Main tab: recentring (part 0), the body and motion controls (2), turning (3), the face buttons and vibration (4), the
@@ -793,8 +901,14 @@ void CreationEngineEntry::on_draw_main_ui(int part)
             GameFlow::gStore.internalSettings.faceButtonsAsPrinted = m_face_buttons_as_printed->value();
             spdlog::info("[Buttons] (fix194) face buttons as printed: {}", m_face_buttons_as_printed->value() ? "on" : "off (the old layout)");
         }
-        hint("On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). Off: the old "
-             "layout (left X = B, left Y = X, right B = Y).");
+        hint("On: A, B, X and Y each send the game's button of the same letter, so the game's prompts match (B is back, X drop). In play with "
+             "Level view on, B is the grenade and Y the hand scanner (the right stick jumps and crouches). Off: the old layout (left X = B, "
+             "left Y = X, right B = Y).");
+        if (m_b_button_power->draw("B in play: your power (off: the grenade)")) {
+            apply_b_button("F11's main tab");
+        }
+        hint("In play with Level view on: off (the default), hold B to ready a grenade (in your hand when no weapon is out) and let go to throw "
+             "it with your swing; on, B uses your power, aimed with your hand when no weapon is out. In menus B is back either way.");
         if (m_thumbrests_as_shoulders->draw("Thumbrests as LB/RB")) {
             apply_thumbrests("F11's main tab");
         }
@@ -875,6 +989,11 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
                 changed |= m_hand_reach->draw("Hand reach (m)");
                 hint("How far in front of the controller counts as near your hand.");
             }
+            // (fix209) The same setting as the game's Settings > VR tab's row.
+            changed |= m_target_with_hand->draw("Target with your hand");
+            hint("On by default: the prompt is always for what your hand points at, out to the game's own reach, also with a weapon out: never from your "
+                 "head (what is near your hand still comes first). As before in menus, conversations, build mode, the pilot's seat and the "
+                 "hand scanner.");
             changed |= m_hand_grab->draw("Hand grab");
             hint("An object you pick up is held firmly in your hand and turns with it.");
             if (m_hand_grab->value()) {
@@ -1057,7 +1176,9 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
         if (group("View on foot")) {
             bool changed = false;
             changed |= m_level_view->draw("Level view");
-            hint("Look up and down with your head only (the right stick's up and down no longer tilt the view).");
+            hint("Look up and down with your head only. On foot the right stick's up jumps (held: the boost pack) and its down crouches, and "
+                 "in play right B is the grenade and left Y the hand scanner. Off: the right stick's up and down tilt the view, left Y jumps "
+                 "and right B crouches.");
             changed |= m_level_view_menus->draw("Level view in containers, trading and workbenches");
             hint("The view kept level as they open (not turned toward what you used).");
             if (changed) {
@@ -1131,6 +1252,11 @@ void CreationEngineEntry::on_draw_advanced_ui(int part)
                 GameFlow::gStore.internalSettings.alternativeJoyLayout = m_alternative_joy_layout->value();
             }
             hint("For controllers without thumbrest sensors: LB and RB from the left grip + a trigger instead of the thumbrests (the favorites wheel and the scanner grips off).");
+            if (m_b_button_power->draw("B in play: your power (off: the grenade)")) {
+                apply_b_button("F11 > Advanced");
+            }
+            hint("In play with Level view on: off (the default), B readies a grenade (in your hand with no weapon out) and throws it with your "
+                 "swing; on, it uses your power (aimed with your hand with no weapon out). Menus: back.");
             if (m_thumbrests_as_shoulders->draw("Thumbrests as LB/RB")) {
                 apply_thumbrests("F11 > Advanced");
             }
@@ -1476,6 +1602,7 @@ void CreationEngineEntry::on_config_load(const utility::Config& cfg, bool set_de
     GameFlow::gStore.internalSettings.alternativeJoyLayout = m_alternative_joy_layout->value();
     GameFlow::gStore.internalSettings.faceButtonsAsPrinted = m_face_buttons_as_printed->value(); // (fix194)
     GameFlow::gStore.internalSettings.thumbrestsAsShoulders = m_thumbrests_as_shoulders->value(); // (fix205)
+    GameFlow::gStore.internalSettings.bButtonPower = m_b_button_power->value(); // (fix211)
     GameFlow::gStore.internalSettings.decoupledPitch = m_decoupled_pitch->value();
     // These were only applied when a control was changed in the menu, so after a restart the
     // checkboxes showed the saved value while the mod used the default.
@@ -1494,11 +1621,33 @@ void CreationEngineEntry::on_config_load(const utility::Config& cfg, bool set_de
     ModConstants::forceFullDetail = m_force_full_detail->value();
     ModConstants::firstPersonEyeLens = m_first_person_eye_lens->value();
     ModConstants::desktopWindowOnMainMenu = m_desktop_window_on_main_menu->value();
+    // (fix210) The new defaults put over a saved config once: mono in menus off (the VR module's MonoInMenus: a config from before held
+    // the old default, on) and target with your hand on (fix209 saved it off by default). The VR module loads its settings before this one
+    // (the modules' order, ModConfig.cpp), so its saved value is in and is changed here; this runs as the settings are loaded, before
+    // the frames that read them (the menu check reads MonoInMenus each frame; the hand's pick reads the setting applied just below). The
+    // mark is saved with them, so a choice made after this stays as chosen. (A first start with no config: the defaults, the same.)
+    if (!m_fix210_defaults->value()) {
+        const bool mono_before = VR::get()->m_mono_in_menus->value(), hand_before = m_target_with_hand->value();
+        VR::get()->m_mono_in_menus->value() = false;
+        m_target_with_hand->value()         = true;
+        m_fix210_defaults->value()          = true;
+        // (The review) Said only when one of them was changed; the mark is set and saved either way.
+        if (mono_before || !hand_before) {
+            spdlog::info("[Settings] (fix210) new defaults applied once: mono in menus off, target with your hand on (they were {} and {}; "
+                         "change them in Settings > VR and they stay as chosen)",
+                mono_before ? "on" : "off", hand_before ? "on" : "off");
+        }
+        if (g_framework != nullptr) {
+            g_framework->request_save_config();
+        }
+    }
     apply_body_settings();
     apply_comfort_settings();
-    spdlog::info("[Settings] turning {} ({:.0f} deg, smooth speed {:.2f}), level view {}, vibration {} (strength {:.2f}, game rumble {}), hand interaction {} (reach {:.2f} m)",
+    spdlog::info("[Settings] turning {} ({:.0f} deg, smooth speed {:.2f}), level view {}, vibration {} (strength {:.2f}, game rumble {}), hand interaction {} (reach {:.2f} m), "
+                 "(fix209) target with your hand {}",
         m_turn_mode->value() == 0 ? "snap" : "smooth", m_snap_turn_degrees->value(), m_smooth_turn_speed->value(), m_level_view->value(),
-        m_haptics->value(), m_haptic_strength->value(), m_haptic_game_rumble->value(), m_hand_interact->value(), m_hand_reach->value());
+        m_haptics->value(), m_haptic_strength->value(), m_haptic_game_rumble->value(), m_hand_interact->value(), m_hand_reach->value(),
+        m_target_with_hand->value());
     spdlog::info("[Settings] body: shown {}, aim with gun {}, shots from muzzle {}, two-handed {}, fingers {}, lean {}, facing {}, legs {}, height {}, body tracking {}, hand tracking {}, crouch lowers view {}, real crouch {}",
         m_show_body->value(), m_aim_with_gun_hand->value(), m_shoot_from_muzzle->value(), m_support_hand->value(), m_finger_poses->value(),
         m_body_lean->value(), m_body_facing->value(), m_walking_legs->value(), m_match_body_height->value(), m_body_tracking->value(),
@@ -1508,13 +1657,14 @@ void CreationEngineEntry::on_config_load(const utility::Config& cfg, bool set_de
         m_first_person_eye_lens->value());
     spdlog::info("[Settings] mod: dominant eye {}, aiming mode {}, decoupled pitch {}, pawn control {}, prevent zoom {}, weapon stereo depth {:.2f}, "
                  "HUD on optical centre {}, gun follows controller {} (tilt {:.1f}, turn {:.1f}, forward {:.3f}, up {:.3f}, reference {}), "
-                 "face buttons {} (fix194), thumbrests as LB/RB {} (fix205)",
+                 "face buttons {} (fix194), thumbrests as LB/RB {} (fix205), B in play {} (fix211)",
         m_dominant_eye->value() == 1 ? "Left" : "Right", m_head_tracking_type->value(), m_decoupled_pitch->value(),
         m_pawn_control_rotation->value(), m_disable_zoom->value(), m_weapon_stereo_depth->value(), m_hud_on_optical_center->value(),
         m_gun_follows_controller->value(), m_gun_pitch_offset->value(), m_gun_yaw_offset->value(), m_gun_forward_offset->value(),
         m_gun_up_offset->value(), m_gun_head_reference->value(),
         m_face_buttons_as_printed->value() ? "as printed (A B X Y)" : "the old layout (left X = B, left Y = X, right B = Y)",
-        m_thumbrests_as_shoulders->value() ? "on" : "off (they send nothing)");
+        m_thumbrests_as_shoulders->value() ? "on" : "off (they send nothing)",
+        m_b_button_power->value() ? "your power" : "the grenade");
     spdlog::info("[Settings] (fix172) people: grab bodies {} (strength {:.2f}, kept down while held {}, a grip holds standing people {} (fix173), else knocks them down {}), shoves {}, punch knockdowns {} "
                  "({:.1f} m/s), blade blocks {}, anger {}, followers spared {}, probe {}",
         m_grab_bodies->value(), m_body_grab_strength->value(), m_keep_held_down->value(), m_hold_people->value(), m_grab_knocks_down->value(), m_shove_people->value(),

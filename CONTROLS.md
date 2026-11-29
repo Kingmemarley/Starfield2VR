@@ -50,26 +50,36 @@ you changed the game's bindings, that column changes too.
 | VR input | Gamepad button it sends | Starfield's default action |
 | - | - | - |
 | Right **A** | A | Use / take / talk. Hold on an object: the game's own grab. In menus: select |
-| Right **B** | B | Sneak. In menus: back |
+| Right **B** | RB in play (held while B is), or LB + RB tapped with "B in play: Power"; B in menus | In play: grenade: hold to ready it (it shows in your hand while no weapon is out), let go to throw it with your swing (no swing: where the game aims); or your power with Settings > VR > "B in play: Power" (aimed with your hand when no weapon is out, else as the game aims). In menus: back. With "Level view" off, and in the hand scanner: B (sneak; the scanner's back) |
 | Left **X** | X | Reload. Hold: put your weapon away or draw it. In menus: drop, transfer (see the hints) |
-| Left **Y** | Y | Jump. In the air: boost pack. In menus: favorite (see the hints) |
+| Left **Y** | LB in play, a tap; Y in menus | In play: hand scanner on or off. In menus: favorite (see the hints). With "Level view" off: Y (jump; in the air the boost pack) |
+| Left **X** and **Y** held together: the **shift** | Nothing by themselves | While held: right **A** = Start, left / right trigger = LB / RB, right thumbstick = D-pad, right **B** = nothing (see below) |
 | Left thumbstick | Left stick | Move |
 | Left thumbstick click | Left stick click | Sprint |
-| Right thumbstick | Right stick | Turn (see [Moving and looking](#moving-and-looking)) |
+| Right thumbstick left / right | Right stick | Turn (see [Moving and looking](#moving-and-looking)) |
+| Right thumbstick up / down, on foot | Y / B | Jump (held while pushed) / crouch (a tap). Only with "Level view" on (default) |
 | Right thumbstick click | Right stick click | Melee |
 | Right trigger | RT | Fire |
 | Right grip | LT | Aim |
 | Left thumbrest, touched (only with "Thumbrests as LB/RB" on: off by default) | LB, a short tap | Hand scanner on or off |
 | Right thumbrest, thumb resting (only with "Thumbrests as LB/RB" on: off by default) | RB, held while your thumb rests there | Grenade (thrown as your thumb lifts) |
 | Left menu button | Start (Menu) | Data menu |
-| Left grip held + left menu button | Back (View) | Switch first / third person |
-| Right controller at your right temple + right thumbstick click | Start (Menu), a tap | Data menu. Works on every headset, also where the menu button doesn't reach the game (for example SteamVR). See [Menus](#menus) |
+| Left grip held + left menu button (menus and build mode only) | Back (View) | The menu's View (for example missions in the star map). Never in play: first / third person can't be switched from the controllers |
+| Shift + right **A** | Start (Menu), a tap | Data menu (in a menu: what Start does there, for example the pause menu from the Data menu). Works on every controller, also where the menu button doesn't reach the game (for example SteamVR) |
+| Shift + left trigger | LB, a tap | Hand scanner on or off; in menus the previous tab |
+| Shift + right trigger | RB, held while pulled | Grenade (thrown as you let go); in menus the next tab |
+| Shift + right thumbstick | D-pad, one press for each push | Quick keys; in menus, moving through them |
 | Palm push (see [Powers](#powers)) | LB + RB together | Your power |
-| D-pad | Only from combos (see [Favorites wheel](#favorites-wheel)) | Quick keys |
+| D-pad | From the shift, or combos (see [Favorites wheel](#favorites-wheel)) | Quick keys |
 
 - Each face button sends the game's button with the same letter, so the game's button prompts match your controllers.
   The old layout (right B = Y, left X = B, left Y = X) is one setting away: see
   [Face buttons: the old layout](#face-buttons-the-old-layout).
+- **In play** (on foot in first person, with "Level view" on) **B is the grenade (or your power, with "B in play: Power") and Y the hand scanner**: the right stick jumps
+  and crouches instead. Each press keeps the job it started with until you let go. Y also closes the scanner; in the scanner
+  B is its back. A B pressed within half a second after you back out of a menu, a conversation, build mode or the scanner, or
+  while you climb, readies no grenade (let go and press again). Menus, conversations, build mode, seats, ladders and third
+  person keep the letters' own jobs. The old layout is left as it was.
 - The left trigger sends nothing to the game in play. It has its own jobs (the left-hand weapon, the favorites wheel, the
   flashlight).
 - **The thumbrests send nothing by default.** Settings > VR > "Thumbrests as LB/RB" turns them on. Without them: the hand
@@ -78,6 +88,16 @@ you changed the game's bindings, that column changes too.
   are LB and RB).
 - The thumbrests never send LB and RB at the same time, because together they are your power. If one is already down, the
   other waits until it is let go.
+- **The shift:** press left **X** and **Y** together (the second within about 0.1 s of the first) and keep them held. X and Y
+  themselves are not sent then (no reload, no jump; in the old face-button layout, no B or X). A lone X or Y reaches the game about 0.1 s late, for as long as you
+  held it, so holding X still puts your weapon away. The shift works in play and in menus, not in the mod's F11 menu. While
+  it is held, the right stick turns nothing; after letting go, the stick works again once it is back in the middle. The
+  shift's D-pad works in play too, also with the favorites wheel on.
+- While the shift is held the right **B** does nothing (it is not sent until you let it go), and the triggers are LB and RB
+  only: no shot, aim or click, and none of the mod's trigger features (left weapon, favorites wheel, temples, equipping a weapon
+  you hold). The right trigger's RB lasts until you let it go (the grenade is thrown then); neither trigger fires or clicks
+  until released, also after you let go of X and Y. LB and RB are never sent together in play.
+  The triggers' LB and RB work whatever "Thumbrests as LB/RB" says, and in the Alternative Joy Layout.
 - A stick click goes to the game at once, also both sticks together. The mod's menu opens only with F11 on the keyboard.
 - If you press no controller button for 30 s, the controllers count as idle and send nothing. Press any button to wake them.
 
@@ -90,14 +110,18 @@ you changed the game's bindings, that column changes too.
 | Left thumbstick | Walk |
 | Left thumbstick click | Sprint |
 | Right thumbstick left / right | Snap turn, 45 degrees (default), or smooth turn. Push past about 70%, and let the stick come back before the next snap |
-| Right thumbstick up / down | Nothing on foot while "Level view" is on (default): you look up and down with your head |
-| Left **Y** | Jump. Press again in the air for the boost pack |
-| Right **B** | Sneak (crouch). The view drops to your crouched body's eyes ("Crouch button lowers your view") |
-| Left grip + left menu button | Switch first / third person (the game's View button) |
+| Right thumbstick up | Jump (the game's Y, held as long as you push: push again in the air for the boost pack). On foot, with "Level view" on (default) |
+| Right thumbstick down | Crouch (a tap of the game's B: each push switches it). On foot, with "Level view" on |
+| Left **Y** / right **B** | With "Level view" off only: jump (again in the air: the boost pack) / sneak (crouch). With it on (default) they are the hand scanner and the grenade, and the right stick jumps and crouches |
+| Crouching | The view drops to your crouched body's eyes ("Crouch button lowers your view") |
 
 - The turn mode, snap angle and smooth speed are in the game's Settings > **VR** tab (on F11's Main tab only when that tab
   cannot be added, for example on another game version).
+- The right stick's jump and crouch count a push that is mostly up or down (a turn's push is sideways), and the stick must
+  come back before the next. They are off in menus, conversations, build mode, the hand scanner, seats and the pilot's seat,
+  on ladders and in third person. With "Level view" off the stick's up and down tilt your view instead, as before.
 - In menus, in the pilot's seat and in third person, the right stick is the game's own.
+- First / third person can't be switched from the controllers: the game's View button is only sent in menus and build mode.
 - Your body turns with your head ("Pawn Control Rotation", on by default).
 
 ---
@@ -184,8 +208,15 @@ These work with your **weapon put away, or with only your fists out**.
 | Let go of an item behind a shoulder or at a hip (a light buzz) | It goes in your inventory |
 | Hold a weapon you found, pull its trigger | Take it and equip it. Drop it, or put it in your bag, to get your old weapon back |
 | Right hand near something, press right **A** | Use it. With your weapon put away, the "Take / Open / Talk" prompt is for whatever is near your hand (within 35 cm) |
+| Point your hand at something, press right **A** ("Target with your hand", on by default) | Use it, out to the game's own reach, with a weapon out too (see below) |
 | Hold right **A** on an object | The game's own grab. Squeezing a grip then takes it into that hand |
 
+- **Target with your hand** (Settings > VR, on by default): the prompt is always for what your main hand points at (the
+  left one when left-handed), never for what your head looks at. With your weapon put away, what is near your hand still
+  comes first, and while you squeeze a grip only what is near your hand counts (grabs, the gloves and climbing work as
+  before; a grab then starts a moment later, about 3 frames). With a weapon out, the gun hand's pointing line picks, with
+  the game's own reach. Off: with a weapon out the prompt is for what your head looks at. Menus, conversations, build mode,
+  the pilot's seat and the hand scanner stay as they are. Shooting and the gun sight do not change.
 - Something too heavy for the gloves gives a long soft buzz, and the gloves skip it after that.
 - The gloves reach 5 m by default. "Gloves point with" lets you aim with your hand (default), your palm, or by sighting
   along your hand.
@@ -273,8 +304,8 @@ The trigger used at a temple does not also fire or aim. It is kept from the game
 | Pull the hand | Move yourself the other way, so the hand stays where it holds. With both hands holding, their pulls are averaged |
 | Let go of every grip | Drop: a normal fall, with the game's fall damage from where you let go |
 
-- While you hold on, the right trigger, right **A** and the left stick are kept from the game. Jump (left **Y**) is not, so
-  leave it alone while you hold on.
+- While you hold on, the right trigger, right **A**, right **B** (no grenade) and the left stick are kept from the game. Jump (the
+  right stick up; left **Y** only with "Level view" off) is not, so leave it alone while you hold on.
 - If an object or a person is next to your hand, the grip grabs that instead.
 - "Climbing pull" makes each pull move you further (useful seated).
 
@@ -309,13 +340,13 @@ Menus show on a panel that stays where it was put. Recenter (the mod's or your h
 | Right **B** | Back / close |
 | Left **X**, left **Y** | The menu's own X and Y actions, as the hints at the bottom show (in the inventory: X drops the item, Y makes it a favorite). In Settings, Y is Defaults |
 | Left menu button | Start: the Data menu. From the Data menu, the pause menu |
-| Right controller at your right temple + right thumbstick click | In play: the Data menu. In the Data menu: the pause menu (as the menu button). A short buzz when it works |
+| Shift (left **X** + **Y** held) + right **A** | Start: the Data menu; in the Data menu, the pause menu (as the menu button) |
+| Shift + left / right trigger | LB / RB: the previous / next tab, also while you point (the triggers click nothing then) |
+| Shift + right thumbstick | D-pad: one press for each push |
 | Left grip + left trigger + left thumbstick | D-pad |
 
 - The hints at the bottom name the buttons as printed on your controllers.
-- The right temple's stick click counts only when the click starts with the controller beside your head (where the
-  trigger opens the hand scanner), both grips let go and nothing in your right hand. Anywhere else the click is melee at once,
-  as before. With the left grip held it stays the eye-mode switch. It does nothing in other menus, conversations and build mode.
+- In menus a lone X or Y (drop, favorite...) also waits about 0.1 s for the shift, as in play.
 - While you point, the sticks, triggers and thumbrests are kept from the game, so a resting thumb does not switch tabs.
 - A thumbrest touch that starts within half a second after a menu, a conversation, build mode or the hand scanner closes
   is not LB or RB. Lift the thumb and touch again. (Backing out with right **B** brings your right thumb back to its rest,
@@ -323,8 +354,13 @@ Menus show on a panel that stays where it was put. Recenter (the mod's or your h
   would toggle the hand scanner.)
 - In the game's favorites menu the left thumbstick alone moves through the slots. A fresh trigger pull picks the selected
   favorite: the right trigger for the right hand, the left trigger for a melee weapon in the left hand.
-- **The VR tab:** Pause > Settings > VR has the main VR settings: recentring, eye mode, sharpness, the body, turning,
-  left-handed, face buttons, vibration, the HUD's size and climbing.
+- **The VR tab:** Pause > Settings > VR has the main VR settings: recentring, eye mode, mono in menus, sharpness, the body,
+  turning, left-handed, target with your hand, the gun sight, face buttons, vibration, the HUD's size and climbing.
+- **Gun sight** (Settings > VR, Laser by default): Laser is the red beam from your gun and its dot where your shots go; Dot
+  only is just the dot; Off shows nothing (use the game's own crosshair: Settings > Interface > Crosshair).
+- **Mono in menus** (Settings > VR, off by default): menus stay in stereo when you play in stereo (more video memory and
+  fewer fps in menus; a menu opened with video memory nearly full is still shown in mono). On: menus show one picture for
+  both eyes, which is lighter. Turned off, it counts from the next menu.
 
 ---
 
@@ -471,9 +507,9 @@ of the mod. The game's prompts then do not match the letters on your controllers
 | Button | As printed (default) | Old layout |
 | - | - | - |
 | Right **A** | A: use / take / talk; in menus select | A (the same) |
-| Right **B** | B: sneak; in menus back | Y: jump, boost pack; in menus favorite, Defaults |
+| Right **B** | In play (with "Level view" on): RB, the grenade; else B: sneak; in menus back | Y: jump, boost pack; in menus favorite, Defaults |
 | Left **X** | X: reload, hold to put weapons away; in menus drop, transfer; in build mode delete | B: sneak; in menus back |
-| Left **Y** | Y: jump, boost pack; in menus favorite, Defaults | X: reload, hold to put weapons away; in menus drop, transfer; in build mode delete |
+| Left **Y** | In play (with "Level view" on): an LB tap, the hand scanner; else Y: jump, boost pack; in menus favorite, Defaults | X: reload, hold to put weapons away; in menus drop, transfer; in build mode delete |
 
 - In the old layout, back (left X) and drop (left Y) are both under your left thumb.
 - The left-hand weapon's quick double press and hold follow the reload button (the game's X): left X as printed, left Y in
@@ -514,6 +550,9 @@ controller does what A and B do, the right one what X and Y do), and the prompts
 What the code shows:
 - The thumbrests stay on their own side: the left thumbrest is still LB, the right one RB.
 - The D-pad combo still reads the physical left thumbstick.
+- The shift stays on the printed buttons: hold left X + Y, then the right A or the triggers; its D-pad is the right controller's stick
+  (here the walking stick: no walking while the shift is held). The right-stick jump and crouch move with the turning, to
+  the left controller's stick.
 - The favorites wheel is off (the game's own favorites menu instead).
 - In menus, each hand's own trigger clicks for that hand.
 
@@ -540,7 +579,7 @@ Not tested yet.
 | - | - |
 | Left **A** / left **B** | As Touch X / Y (the lower and upper buttons), so in the old layout B and X |
 | Right **A** / right **B** | As Touch A / B |
-| **System** button (either hand) | Start: the Data menu; in the Data menu, the pause menu. With the left grip held: View (first / third person). Not on SteamVR, which keeps it for its dashboard: use the right controller at your right temple + right thumbstick click there |
+| **System** button (either hand) | Start: the Data menu; in the Data menu, the pause menu. With the left grip held, in menus and build mode: View (never in play). Not on SteamVR, which keeps it for its dashboard: use the shift there (left A + B held, then the right A: Start) |
 | Left **trackpad**, pressed | LB, a tap: the hand scanner; in menus (while not pointing) the previous tab |
 | Right **trackpad**, pressed | RB, held while pressed: a grenade (thrown as you let go); in menus (while not pointing) the next tab |
 | Sticks, triggers, grips | As on Touch |
@@ -552,6 +591,7 @@ Not tested yet.
   go below about 40%, as grabbing does. On SteamVR, SteamVR's own controller bindings decide it instead.
 - The hand gestures work as on Touch: the hand scanner with the right trigger at your right temple, the flashlight at your left
   temple, a grenade from behind your right shoulder, your power by pushing your palm.
+- The shift is the left **A** and **B** held together (they stand for Touch X and Y).
 
 ### Steam Frame controllers
 
@@ -562,14 +602,15 @@ remap. Not tested yet.
 | - | - |
 | Right **A**, **B**, **X**, **Y** | The game's A, B, X, Y, as their letters (Touch's A, B, X, Y). All four are on the right controller |
 | Right **Menu** | Start: the Data menu. With the left grip held: View (as the Touch menu button) |
-| Left **View** | View (Back): switch first / third person; in the star map, missions |
+| Left **View** | View (Back), in menus and build mode only (the star map's missions). Nothing in play: first / third person can't be switched |
 | Left / right **bumper** | LB / RB, as the thumbrests (the left one a tap: the hand scanner; the right one held: a grenade; in menus the tabs; never both at once). Always on, whatever "Thumbrests as LB/RB" says, also in the Alternative Joy Layout and with the left grip held |
 | Left **D-pad** | The game's D-pad (in menus; in play only with the favorites wheel off, as the D-pad combo) |
 | Sticks, triggers, grips | As on Touch |
 
 - The gestures that use left X and Y on Touch (two quick presses of X put the left weapon away; X held puts your weapons away)
   are on the right controller's X on the Frame.
-- The right controller at your right temple + right thumbstick click opens the Data menu here too.
+- The shift is off with these controllers (X and Y are next to A under one thumb): X and Y are sent at once, and Menu and View
+  are their own buttons.
 
 ### When the menu button does nothing (SteamVR, PlayStation VR2)
 
@@ -579,17 +620,17 @@ Some runtimes keep a controller's menu button for themselves, so the game never 
 - **PlayStation VR2** on SteamVR: the PS button opens SteamVR's dashboard, and the Options and Create buttons get nothing in
   the game by themselves.
 
-Use **the right controller at your right temple + right thumbstick click** for the Data menu (and, in the Data menu, the
-pause menu). It works on every headset. The log (`sfvr_log.txt`) has a `[Headset]` line that says which buttons the menu
-button's action got; when it got none, a warning follows.
+Use **the shift**: hold left **X** and **Y** together (on Index: the left **A** and **B**) and press the right **A** for the
+Data menu (and, in the Data menu, the pause menu); the triggers are then LB and RB, and the right stick the D-pad. It works on every headset. The log (`sfvr_log.txt`)
+has a `[Headset]` line that says which buttons the menu button's action got; when it got none, a warning follows.
 
 Other ways:
 - **Quest:** use a runtime that passes the menu button through: Virtual Desktop's own runtime (VDXR) or Meta Quest Link's.
 - **PlayStation VR2:** bind Options to the mod's menu action in SteamVR. With the game running: press the PS button >
   Settings > Controllers > Manage Controller Bindings (or "Show old binding UI") > choose Starfield > Custom > Edit this
   binding. Untick "Mirror mode". On the right controller, Options: "+" > Button > Click > **SystemButton** (in the
-  "Default" set). Save Personal Binding. Then Options opens the Data menu, and the left grip + Options switches first /
-  third person. Press Options briefly: holding it resets your view (Sony's PC app).
+  "Default" set). Save Personal Binding. Then Options opens the Data menu (and, in menus, the left grip + Options is
+  View). Press Options briefly: holding it resets your view (Sony's PC app).
 
 ---
 
@@ -610,6 +651,7 @@ here too".)
 | Motion controls idle time (s) | 30 s | No button pressed this long: the controllers count as idle |
 | Face buttons as printed | On | Off: the old layout (see above) |
 | Thumbrests as LB/RB | Off | On: the left thumbrest's touch taps LB (the hand scanner), the right one's rest holds RB (a grenade), in menus their tabs (never both at once). The Steam Frame's bumpers and the Index trackpad presses are LB and RB either way |
+| B in play | Grenade | Grenade: in play B readies a grenade in your hand (shown while no weapon is out) and throws it with your swing as you let go. Power: B uses your power (LB + RB tapped, as the palm push; aimed with your hand when no weapon is out). Menus unchanged |
 | Alternative joy layout | Off | See above |
 | Left-handed (Swap Controller Inputs) | Off | See above |
 | Include AER in the eye-mode button | Off | On: the eye-mode button cycles stereo, mono and AER |
@@ -627,6 +669,7 @@ here too".)
 | Climbing with your hands | On | Climbing pull 1.0x |
 | Ladders in first person | On | Climb with your hands |
 | Hand interaction | On | Reach 0.35 m from the controller |
+| Target with your hand | On | The prompt is always for what your hand points at, with a weapon out too. Off: with a weapon out, what your head looks at (Settings > VR) |
 | Menus: the left stick moves through them | On | |
 | Trading: the left stick switches sides | On | |
 | Conversations: point and pull the trigger | On | |

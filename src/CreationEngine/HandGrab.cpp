@@ -7050,7 +7050,8 @@ namespace HandGrab
                     g_start_hand         = other;
                     const bool switching = PointInteract::PointingHandIsLeft() != (other == 0);
                     PointInteract::SetPointingHand(other == 0);
-                    g_start_wait = std::max(switching ? 3 : 0, g_far_frames_left);
+                    // ((fix209) As below: a cast that went on past the hand is waited out.)
+                    g_start_wait = std::max({ switching ? 3 : 0, g_far_frames_left, PointInteract::LastCastReachedOn() ? 3 : 0 });
                 }
                 haptics::MeleePulse(other == 0, 0.35f, 0.04f);
             } else if (result == -1 && other >= 0 && g_grip_grab.load() && grabbing && g_grip_down[other] && g_left_alone[other].load() == 0 &&
@@ -7421,7 +7422,10 @@ namespace HandGrab
                     g_start_hand = hand;
                     const bool switching = PointInteract::PointingHandIsLeft() != (hand == 0);
                     PointInteract::SetPointingHand(hand == 0);
-                    g_start_wait = std::max(switching ? 3 : 0, g_far_frames_left); // a fresh cast at this hand
+                    // A fresh cast at this hand. (fix209) With "Target with your hand" the latest cast, made before this squeeze, may have gone
+                    // on along the hand's ray to the game's own reach (what it found may be metres away): from this frame the casts are near
+                    // the hand alone (tracking::HandCastReachesOn), so the grab waits for them as for a hand switch.
+                    g_start_wait = std::max({ switching ? 3 : 0, g_far_frames_left, PointInteract::LastCastReachedOn() ? 3 : 0 });
                     break;
                 }
             }

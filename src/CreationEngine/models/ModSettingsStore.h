@@ -33,6 +33,8 @@ namespace GameFlow
             // in menus their tabs; never both at once). Off (the default): they send nothing; each of those has its own way (the right temple's
             // trigger, the grenade from behind the shoulder, the palm push, pointing or the grips).
             bool thumbrestsAsShoulders{false};
+            // (fix211) In play (where B is the grenade, fix209), B casts your power instead (the game's LB + RB, as the palm push). Menus unchanged.
+            bool bButtonPower{false};
             bool decoupledPitch{false};
             bool pawnControl{true};
             // Shown body (ported from SFVR): the third-person body is drawn in first person, its arms
@@ -75,6 +77,9 @@ namespace GameFlow
             // Hand interaction: with the weapon put away, the prompt is for whatever is near the right hand.
             bool  handInteract{true};
             float handReach{0.35f};       // metres in front of the controller that count as "near the hand"
+            // (fix209) "Target with your hand": in play the prompt is always for what your main hand points at (its pointing ray, out to
+            // the game's own reach), with a weapon out too, never from your head; what is near the hand still comes first (PointInteract).
+            bool  targetWithHand{true}; // ((fix210) on by default)
             // Impact melee: a hard swing with the weapon out attacks, and hits what the hand or weapon swept through.
             bool  impactMelee{true};
             float meleeSwingSpeed{2.2f};  // m/s of the fist, blade or gun front that counts as a swing

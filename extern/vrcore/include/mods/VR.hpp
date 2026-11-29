@@ -195,6 +195,12 @@ public:
         bool thumb_touch{false};
     };
     FingerState get_finger_state(bool left) const;
+    // (fix208) A controller's trigger kept from the mod's own hand features while the game side uses it for something else (the shift's LB
+    // and RB): get_finger_state gives its pull as 0 meanwhile (the temples' gestures, the hand grab, the thrown weapon's guiding see it let
+    // go). `left`: the controller in your left hand. get_trigger_raw gives the pull whatever is kept.
+    void withhold_trigger(bool left, bool on) { m_trigger_withheld[left ? 0 : 1].store(on); }
+    float get_trigger_raw(bool left) const;
+    std::atomic<bool> m_trigger_withheld[2]{false, false};
 
     // A tracked joint in the same stage space as get_transform.
     struct TrackedJoint {
@@ -516,8 +522,10 @@ public:
     const ModToggle::Ptr m_mono{ModToggle::create(generate_name("MonoMode"), false)};
     const ModKey::Ptr m_mono_key{ModKey::create(generate_name("MonoModeKey"))};
     // Mono while a game menu is shown, back as it was in play when it closes (fix128: menus run better in mono, and their 3D views
-    // keep one history).
-    const ModToggle::Ptr m_mono_in_menus{ModToggle::create(generate_name("MonoInMenus"), true)};
+    // keep one history). (fix210) Off by default: menus in the eye mode you play in (a saved "on", the old default, is turned off once:
+    // CreationEngineEntry's Fix210Defaults mark), except that a menu opened with video memory near full, or going over it, is shown in
+    // mono (on_wait_rendering).
+    const ModToggle::Ptr m_mono_in_menus{ModToggle::create(generate_name("MonoInMenus"), false)};
     // Full stereo (fix134; on by default from fix138): both eyes drawn in every frame, as two views of the world in one
     // frame, whenever the eyes are in stereo (not mono or AER) and it can be played; else the eyes take turns.
     const ModToggle::Ptr m_full_stereo{ModToggle::create(generate_name("FullStereo"), true)};
@@ -531,6 +539,8 @@ public:
     const ModToggle::Ptr m_pipelined_pacing{ModToggle::create(generate_name("PipelinedPacing"), true)};
     std::chrono::steady_clock::time_point m_menu_seen_at{};
     bool m_menu_mono{false};
+    bool m_menu_was_shown{false}; // (fix210) a menu was shown at the last check (a menu's opening: shown now, not then)
+    int  m_menu_memory_tells{0};  // (fix210) log lines for menus put in mono for video memory
     // (fix173) A switch the memory guard refused: its two short pulses (1: the first is due, 2: the second), when the next is (game thread).
     int m_refused_buzz_step{0};
     std::chrono::steady_clock::time_point m_refused_buzz_at{};

@@ -101,6 +101,68 @@ namespace {
         std::chrono::steady_clock::time_point tap_until{};
     };
     YHold g_y_hold{};
+
+    // (fix208) The shift: Touch X and Y held together (the left controller's two face buttons; on Index its left A and B, bound to the same
+    // actions). Each of the two is followed on its own: Deciding as it goes down (not sent yet: the other may join it), Sending once the
+    // chord's window has passed with it alone (sent while held, then for the window's length after it is let go, so the game sees the press as
+    // long as it was, only later), Consumed while it is part of the shift or was down as the mod's menu closed (sent never, until let go).
+    struct Shift {
+        using Clock = std::chrono::steady_clock;
+        enum class Lone { Up, Deciding, Sending, Consumed };
+        Lone              lone[2]{ Lone::Up, Lone::Up }; // [0] Touch X, [1] Touch Y
+        Clock::time_point down_at[2]{};
+        Clock::time_point send_until[2]{};               // a short tap, or a press's tail, still sent after the button went up
+        bool              tap_tail[2]{ false, false };   // (the review) send_until is a short tap's (a new press ends it), not a long press's tail
+        bool              was[2]{ false, false };
+        bool              active{ false };               // the two held together: the shift
+        bool              a_was{ false }, b_was{ false };
+        bool              a_taken{ false }, b_taken{ false }; // Touch A pressed during the shift: Start; B down during it: nothing; until let go
+        // (fix208) The triggers while the shift is held: the left one LB (a tap), the right one RB (held). Each is kept from everything else
+        // (the game's fire and aim, the menu pointer's click, the mod's own trigger features) from the shift's start, or from a pull begun
+        // during it, until it is let go (withheld).
+        bool              trig_down[2]{ false, false };     // [0] the left controller's trigger, [1] the right's: pulled (0.6 on, 0.4 off)
+        bool              trig_withheld[2]{ false, false };
+        Clock::time_point trig_up_since[2]{};          // (the review) since when the trigger is let go by the game's action and under 0.4
+        Clock::time_point lb_until{};
+        bool              rb_on{ false };
+        int               trig_logs{ 0 };
+        bool              a_swallow{ false }, b_swallow{ false }; // (the review) A / B down while the mod's menu was drawn: nothing until let go
+        Clock::time_point start_until{};
+        bool              stick_taken{ false };          // the right stick is the shift's D-pad (until it comes back to the middle)
+        bool              dpad_armed{ true };
+        WORD              dpad_bit{ 0 };
+        Clock::time_point dpad_until{};
+        int               logs{ 0 };
+        int               dpad_logs{ 0 };                // (the review: their own cap, so the shift's own lines are not used up)
+    };
+    Shift g_shift{};
+    // (fix208) The right stick's jump and crouch (below): reset while the mod's menu is drawn (the review: a push held as it opened sent no Y on
+    // after it closed).
+    struct StickJump {
+        bool                                  jump_held{ false };
+        bool                                  jump_armed{ false };
+        bool                                  crouch_armed{ false };
+        std::chrono::steady_clock::time_point crouch_until{};
+        int                                   logs{ 0 };
+    };
+    StickJump g_stick_jump{};
+    // (fix209) B as the grenade (RB) and Y as the hand scanner (an LB tap) in play (below). b_cut: this B press gives nothing more (neither RB
+    // nor B) until let go: begun just after a menu, a conversation, build mode or the scanner closed (the thumb that backed out with B), while
+    // climbing, or its RB taken away once (its place ended, or the report lost it): a fresh press of RB later would ready a second grenade.
+    struct FaceShoulders {
+        bool                                  b_was{ false }, b_rb{ false }, b_cut{ false }, b_sent{ false };
+        bool                                  b_power{ false };      // (fix211) this B press is the power's (the setting "B in play: Power")
+        uint32_t                              serial{ 0 };          // (fix212) B's presses counted (HandActions answers each)
+        uint32_t                              power_asked{ 0 };     // (fix212) the last press asked of HandActions as your power
+        bool                                  y_was{ false }, y_lb{ false };
+        std::chrono::steady_clock::time_point lb_until{};
+        int                                   logs{ 0 };
+        bool                                  drop_logged{ false };
+    };
+    FaceShoulders g_face_shoulders{};
+    constexpr auto kChordWindow = std::chrono::milliseconds(120); // (fix208) the second of X and Y this soon after the first: the shift
+    constexpr auto kShiftTap    = std::chrono::milliseconds(90);  // (fix208) Start and a D-pad press from the shift, a tap this long
+    constexpr auto kMinTap      = std::chrono::milliseconds(60);  // (fix208) a lone X or Y let go within the window: sent at least this long
     constexpr auto kShoulderGap = std::chrono::milliseconds(50);   // the other button out of the reports this long before a new press
     constexpr auto kRbAfterLb   = std::chrono::milliseconds(400);  // ...the right thumbrest's RB after an LB (the scanner shows by then)
     constexpr auto kThumbTap    = std::chrono::milliseconds(200);  // the left thumbrest's LB this long (a tap, never the flashlight's hold)
@@ -200,8 +262,9 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
 
     // The menu pointer (a game menu on its panel): the hand pointing at it clicks with its trigger, which is then not the
     // gamepad's (bit 0: the left controller's, bit 1: the right one's).
-    const int pointer_triggers = MenuPointer::Update(is_action_active(m_action_trigger, get_left_joystick()),
-        is_action_active(m_action_trigger, get_right_joystick()), is_using_controllers() && !g_framework->is_drawing_ui());
+    // (fix208) A trigger the shift has (LB / RB, as last worked out below) clicks nothing.
+    const int pointer_triggers = MenuPointer::Update(is_action_active(m_action_trigger, get_left_joystick()) && !g_shift.trig_withheld[0],
+        is_action_active(m_action_trigger, get_right_joystick()) && !g_shift.trig_withheld[1], is_using_controllers() && !g_framework->is_drawing_ui());
 
     FlatScreenKey(); // (fix189: before the idle test)
 
@@ -225,12 +288,6 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     const auto left_joystick = !wants_swap ? get_left_joystick():get_right_joystick();
     const auto right_joystick = !wants_swap? get_right_joystick():get_left_joystick();
 
-    const auto& a_button_left = !wants_swap ? m_action_a_button_left : m_action_a_button_right;
-    const auto& a_button_right = !wants_swap ? m_action_a_button_right : m_action_a_button_left;
-
-    const auto is_right_a_button_down = is_action_active_any_joystick(a_button_right);
-    const auto is_left_a_button_down = is_action_active_any_joystick(a_button_left);
-
     const auto is_left_joystick_click_down = is_action_active(m_action_joystick_click, left_joystick);
     const auto is_right_joystick_click_down = is_action_active(m_action_joystick_click, right_joystick);
 
@@ -239,99 +296,242 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // are in the game's own Settings > VR tab. So each click goes to the game as it is, also both together, with no wait to see whether
     // the other stick joins it (before, a click was held back 100 ms for that, and one down together with the other's went nowhere).
     bool send_stick_click[2]{ is_left_joystick_click_down, is_right_joystick_click_down }; // left, right
-    bool temple_start_tap       = false; // (fix205, below) Start tapped for the game now: the Data menu at your right temple
-    bool temple_click_taken     = false; // ...the right controller's click is that gesture's until let go
-    bool temple_click_game_left = false; // ...and it is the game's left stick click (Swap Controller Inputs)
 
-    // (fix205) The Data menu at your right temple: the right controller in your hands held beside the right side of your head (the same box as
-    // the scanner's trigger gesture there, TempleGestures) and its thumbstick clicked gives the game a tap of Start (the Data menu) instead of
-    // the click. For headsets whose menu button never reaches the game (SteamVR keeps the Touch left menu button for its own dashboard, and the
-    // PlayStation VR2 Sense's Options button gets nothing by itself there), and it works on every headset. Only a click that begins with the
-    // controller there is taken, judged as it goes down: a click anywhere else (melee, sprint) reaches the game at once, as before, with no
-    // wait. A taken click is kept from the game until it is let go. In the Data menu itself (no other menu over it) it gives Start again, the
-    // pause menu, as the menu button does there. Not taken in any other menu (the click is the menu's), the mod's menu, a conversation, build mode,
-    // the favorites menu or wheel, the hand scanner, on a loading screen; nor with the left grip held (left grip + right stick click
-    // is the eye-mode switch; with Swap Controller Inputs the right controller's grip with its click is the flat screen's), the right grip held,
-    // the temple's own trigger gesture under way (its trigger held back, or its LB being sent), or that hand holding something, a person, a
-    // wall or a ladder, a grenade, a power just pushed out, or its thrown melee weapon away. The
-    // controller is the one in your right hand whatever Swap Controller Inputs says (the temples do not swap): with it on, its click is the
-    // game's left stick click (sprint), and that is the one kept. A short buzz in that controller.
+    // (fix208) The shift: Touch X and Y held together (the two face buttons of the left controller, the same buttons whatever the face-button
+    // layout or Swap Controller Inputs; on Index its left A and B). While it is held: Touch A taps Start (the Data menu; in a menu whatever
+    // Start does there, as the menu button), Touch B does nothing (it is not sent while the shift is held, nor until let go), the left trigger
+    // taps LB and the right trigger holds RB (the scanner, a grenade; in menus the tabs: below), and the right controller's stick is the D-pad
+    // (one press for each push past the middle; no turning or walking from it until it is back in the middle). For headsets whose menu button never reaches the game (SteamVR keeps the Touch left menu button and the Index
+    // system button for its own dashboard; the PlayStation VR2 Sense's Options gets nothing by itself there), and it works on every headset.
+    // The chord: the second of the two goes down within kChordWindow of the first (or both together). So a lone X or Y waits that long before
+    // it reaches the game, and is then sent for as long as it was held (only later): the reload button's hold (your weapons put away) keeps its
+    // length; let go within the window, it is a tap of the same length. X and Y themselves are never sent from the shift, so neither reloads,
+    // jumps or puts a weapon away (nor the reload button's double press, which only sees what is sent; in the old face-button layout they
+    // are the game's B and X, likewise not sent). Not while the mod's menu is open (a button, X, Y, A or B, still down as it closes counts
+    // once let go). Not with the Steam Frame's controllers: all four letters are on their right
+    // controller (X and Y with A under one thumb), and they have their own Menu and View buttons; X and Y are sent at once there, as before.
+    const bool frame_controllers = is_openxr_loaded() && m_openxr->frame_controllers_now.load();
+    bool       shift_start_tap   = false; // Start tapped for the game now
+    bool       shift_lb          = false; // LB for the game now (the left trigger's tap)
+    bool       shift_rb          = false; // RB for the game now (held with the right trigger)
+    WORD       shift_dpad        = 0;     // a D-pad press for the game now
+    bool       shift_stick_taken = false; // the right controller's stick is the shift's now: nothing else gets it
+    bool       send_xy[2]{ false, false }; // Touch X, Touch Y as the game may see them
+    bool       send_ab[2]{ false, false }; // Touch A, Touch B likewise
     {
-        struct TempleMenu {
-            bool                                  was_down{ false };
-            bool                                  taken{ false };
-            int                                   game_click{ 1 }; // (the game's stick click it took: kept while held)
-            std::chrono::steady_clock::time_point start_until{};
-            int                                   logs{ 0 };
-            int                                   refused_logs{ 0 };
+        auto&      sf    = g_shift;
+        const bool raw[2]{ is_action_active_any_joystick(m_action_a_button_left), is_action_active_any_joystick(m_action_b_button_left) };
+        const bool raw_a = is_action_active_any_joystick(m_action_a_button_right);
+        const bool raw_b = is_action_active_any_joystick(m_action_b_button_right);
+        const auto stick = get_joystick_axis(m_right_joystick); // (the right controller's own stick, whatever Swap Controller Inputs says)
+        const float push = std::max(std::abs(stick.x), std::abs(stick.y));
+        const bool  a_fresh = raw_a && !sf.a_was;
+        const bool  b_fresh = raw_b && !sf.b_was;
+        const auto  log = [&](const char* what) {
+            if (sf.logs < 40) {
+                ++sf.logs;
+                spdlog::info("[Buttons] (fix208) the shift (X + Y held): {}", what);
+            }
         };
-        static TempleMenu tm{};
-        constexpr auto    kStartTap = std::chrono::milliseconds(90);
-        // The right controller in your hands: its click and grip; which of the game's stick clicks its click is.
-        const bool  down       = is_action_active(m_action_joystick_click, get_right_joystick());
-        const int   click_now  = wants_swap ? 0 : 1; // (send_stick_click's index: 0 the game's left, 1 its right)
-        const bool  pressed    = down && !tm.was_down;
-        tm.was_down            = down;
-        if (!down) {
-            tm.taken = false;
-        }
-        float side = 0.0f, up = 0.0f, ahead = 0.0f;
-        if (pressed && TempleGestures::AtOwnTemple(false, &side, &up, &ahead)) {
-            // (The game's hand this controller is: its left with Swap Controller Inputs.)
-            const bool  hand_left = wants_swap;
-            const char* refused   = g_framework->is_drawing_ui()                                    ? "the mod's menu is open"
-                                    : GameFlow::isShowingMenu() && !GameFlow::isOnlyDataMenuShown() ? "a menu other than the Data menu is shown (the click is the menu's)"
-                                    : GameFlow::isInDialogue() || GameFlow::isDialogueDrawnNow()     ? "in a conversation"
-                                    : GameFlow::isWorkshopShown()                                    ? "in build mode"
-                                    : GameFlow::isFavoritesShown() || FavoritesWheel::IsOpen()       ? "the favorites are open"
-                                    : GameFlow::isScannerOpen()                                      ? "the hand scanner is open"
-                                    : GameFlow::isLoadingScreenShown()                               ? "a loading screen"
-                                    // (The review: the left controller's grip, without Swap Controller Inputs: left grip + right stick click is the
-                                    // eye-mode switch. With it on this click is the game's left one, whose combo is the right controller's own grip.)
-                                    : !wants_swap && is_action_active(m_action_grip, get_left_joystick()) ? "the left grip is held (left grip + right stick click: the eye mode)"
-                                    : is_action_active(m_action_grip, get_right_joystick())
-                                        ? (wants_swap ? "the right grip is held (with Swap Controller Inputs, its grip + this click: the flat screen)"
-                                                      : "the right grip is held")
-                                    : TempleGestures::HoldsTrigger(hand_left) || TempleGestures::PressLeftShoulder() ? "the temple's trigger gesture is under way"
-                                    : HandGrab::HoldingWith(hand_left) || HandGrab::Deciding(hand_left) ? "the right hand holds something"
-                                    : Physical::HoldingPerson(hand_left)                             ? "the right hand holds a person"
-                                    : Climbing::Active() || Climbing::HoldsGrip(hand_left) || GameFlow::isOnLadder() ? "climbing"
-                                    : HandActions::GrenadeInHand() || HandActions::OwnsGrenadeButton() ? "a grenade in hand"
-                                    : HandActions::PowerAimActive()                                  ? "a power just pushed out"
-                                    : MeleeThrow::Away(hand_left)                                    ? "its thrown melee weapon is away"
-                                                                                                     : nullptr;
-            if (refused == nullptr) {
-                tm.taken       = true;
-                tm.game_click  = click_now;
-                tm.start_until = now + kStartTap;
-                haptics::MeleePulse(hand_left, 0.4f, 0.06f); // (MeleePulse takes the game's hand: this controller)
-                if (tm.logs < 20) {
-                    ++tm.logs;
-                    spdlog::info("[Temple] (fix205) the right stick clicked with the right controller at your right temple ({:.2f} out, {:.2f} up, {:.2f} "
-                                 "ahead): Start tapped for the game ({}), the click ({}) kept from it until let go",
-                        side, up, ahead, GameFlow::isShowingMenu() ? "in the Data menu: the pause menu" : "the Data menu", click_now == 1 ? "melee" : "sprint, the game's left stick with Swap Controller Inputs");
+        const auto  log_dpad = [&](const char* what) {
+            if (sf.dpad_logs < 20) {
+                ++sf.dpad_logs;
+                spdlog::info("[Buttons] (fix208) the shift (X + Y held): {}", what);
+            }
+        };
+        if (frame_controllers || g_framework->is_drawing_ui()) {
+            // (The Frame: X and Y as they are. The mod's menu: it has the buttons; one still down as it closes is sent never, until let go.)
+            const bool menu = !frame_controllers;
+            for (int h = 0; h < 2; ++h) {
+                sf.lone[h]       = menu && raw[h] ? Shift::Lone::Consumed : Shift::Lone::Up;
+                sf.send_until[h] = {};
+                send_xy[h]       = !menu && raw[h];
+            }
+            sf.active      = false;
+            sf.a_taken     = false;
+            sf.b_taken     = false;
+            sf.start_until = {};
+            // (The review) A and B down while the mod's menu is drawn: nothing from them until let go (not a press as it closes).
+            if (g_framework->is_drawing_ui()) {
+                sf.a_swallow = sf.a_swallow || raw_a;
+                sf.b_swallow = sf.b_swallow || raw_b;
+            }
+            sf.dpad_until  = {};
+            sf.stick_taken = false;
+        } else {
+            for (int h = 0; h < 2; ++h) {
+                if (raw[h] && !sf.was[h]) {
+                    // (A short tap still being sent ends: the new press is one of its own. The review: a long press's tail is kept whole, the game
+                    // seeing it as long as it was; the new press is sent only after its own window, so there is a gap between the two.)
+                    if (sf.tap_tail[h]) {
+                        sf.send_until[h] = {};
+                    }
+                    sf.down_at[h]    = now;
+                    sf.lone[h]       = sf.active ? Shift::Lone::Consumed : Shift::Lone::Deciding;
                 }
-            } else if (tm.refused_logs < 20) {
-                ++tm.refused_logs;
-                spdlog::info("[Temple] (fix205) the right stick clicked at your right temple ({:.2f} out, {:.2f} up, {:.2f} ahead), not taken for the Data "
-                             "menu: {}; the click goes to the game as it is",
-                    side, up, ahead, refused);
+            }
+            // Both down and both still being decided: the second came within the window (or both at once).
+            if (!sf.active && raw[0] && raw[1] && sf.lone[0] == Shift::Lone::Deciding && sf.lone[1] == Shift::Lone::Deciding) {
+                sf.active     = true;
+                sf.lone[0]    = Shift::Lone::Consumed;
+                sf.lone[1]    = Shift::Lone::Consumed;
+                sf.dpad_armed = push < 0.3f; // (a stick already pushed gives no D-pad until it is back in the middle)
+                const auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(sf.down_at[0] > sf.down_at[1] ? sf.down_at[0] - sf.down_at[1]
+                                                                                                                      : sf.down_at[1] - sf.down_at[0]);
+                log(fmt::format("on ({} ms between the two presses): A taps Start, the triggers are LB and RB, the right stick the D-pad, B nothing",
+                                gap.count())
+                        .c_str());
+            }
+            if (sf.active && !raw[0] && !raw[1]) {
+                sf.active = false;
+                log("off (both let go)");
+            }
+            for (int h = 0; h < 2; ++h) {
+                switch (sf.lone[h]) {
+                case Shift::Lone::Deciding:
+                    if (!raw[h]) {
+                        // Let go within the window: a tap as long as it was held (at least kMinTap, for the game to see it).
+                        const auto held  = std::chrono::duration_cast<std::chrono::milliseconds>(now - sf.down_at[h]);
+                        sf.send_until[h] = now + std::max<std::chrono::milliseconds>(held, kMinTap);
+                        sf.tap_tail[h]   = true;
+                        sf.lone[h]       = Shift::Lone::Up;
+                    } else if (now - sf.down_at[h] >= kChordWindow) {
+                        sf.lone[h] = Shift::Lone::Sending; // (alone: the game's from now on)
+                    }
+                    break;
+                case Shift::Lone::Sending:
+                    if (!raw[h]) {
+                        sf.send_until[h] = now + kChordWindow; // (the press's tail: as long as it was held)
+                        sf.tap_tail[h]   = false;
+                        sf.lone[h]       = Shift::Lone::Up;
+                    }
+                    break;
+                case Shift::Lone::Consumed:
+                    if (!raw[h]) {
+                        sf.lone[h] = Shift::Lone::Up;
+                    }
+                    break;
+                case Shift::Lone::Up:
+                    break;
+                }
+                send_xy[h] = sf.lone[h] == Shift::Lone::Sending || now < sf.send_until[h];
+            }
+            // Touch A pressed while the shift is held: Start, until let go (also once the shift is let go first). Touch B down at any moment of
+            // the shift (pressed in it, or already held as it began): nothing, until let go (a B held into it or out of it gives no fresh press).
+            if (sf.active && a_fresh) {
+                sf.a_taken     = true;
+                sf.start_until = now + kShiftTap;
+                log(GameFlow::isShowingMenu() ? "A: Start tapped (in a menu: as the menu button there)" : "A: Start tapped (the Data menu)");
+            }
+            if (sf.active && raw_b && !sf.b_taken) {
+                sf.b_taken = true;
+                log(b_fresh ? "B: nothing (not sent until let go)" : "B, held as the shift began: not sent any more until let go");
+            }
+            // The right stick: the D-pad while the shift is held, one press for each push (past 0.6, back below 0.3 before the next), mostly
+            // along one axis; kept from everything else until it is back in the middle.
+            if (sf.active) {
+                sf.stick_taken = true;
+                if (push < 0.3f) {
+                    sf.dpad_armed = true;
+                } else if (sf.dpad_armed && push >= 0.6f) {
+                    sf.dpad_armed = false;
+                    sf.dpad_bit   = static_cast<WORD>(std::abs(stick.x) > std::abs(stick.y) ? (stick.x > 0.0f ? XINPUT_GAMEPAD_DPAD_RIGHT : XINPUT_GAMEPAD_DPAD_LEFT)
+                                                                          : (stick.y > 0.0f ? XINPUT_GAMEPAD_DPAD_UP : XINPUT_GAMEPAD_DPAD_DOWN));
+                    sf.dpad_until = now + kShiftTap;
+                    log_dpad(sf.dpad_bit == XINPUT_GAMEPAD_DPAD_UP     ? "the right stick: D-pad up"
+                        : sf.dpad_bit == XINPUT_GAMEPAD_DPAD_DOWN ? "the right stick: D-pad down"
+                        : sf.dpad_bit == XINPUT_GAMEPAD_DPAD_LEFT ? "the right stick: D-pad left"
+                                                                  : "the right stick: D-pad right");
+                }
+            } else if (push < 0.3f) {
+                sf.stick_taken = false;
             }
         }
-        if (tm.taken) {
-            send_stick_click[tm.game_click] = false;
+        // (fix208) The triggers while the shift is held: the left controller's taps LB (as the left thumbrest's: kThumbTap, the scanner on or
+        // off; in a menu its previous tab), the right one's holds RB while it is pulled (as the right thumbrest's: a grenade readied, thrown as
+        // it is let go; in a menu its next tab). Each trigger is kept (withheld) from the shift's start, and from any pull begun during it, until
+        // it is let go: no shot, aim or menu pointer's click, and none of the mod's trigger features (the left weapon, the favorites wheel, the
+        // temples' flashlight and scanner, the hand grab, a thrown weapon's guiding: vrcore gives them its pull as 0). Let go means the pull
+        // under 0.3 with the game's trigger action off (so nothing fires as it comes back), or the action off with the pull under 0.4 for half a
+        // second (a trigger that rests a little pulled). Both work whatever "Thumbrests as LB/RB" says, and in
+        // the alternative layout (its left grip + trigger LB/RB come from the triggers, which the shift has then). In play LB and RB are still
+        // never handed over together (the rule at the end); a grenade that owns RB, and the open favorites wheel, take neither.
+        {
+            const bool frame_or_menu = frame_controllers || g_framework->is_drawing_ui();
+            for (int h = 0; h < 2; ++h) {
+                const bool  left   = h == 0;
+                const float pull   = get_trigger_raw(left);
+                const bool  action = is_action_active(m_action_trigger, left ? get_left_joystick() : get_right_joystick());
+                const bool  was    = sf.trig_down[h];
+                sf.trig_down[h]    = was ? pull > 0.4f : pull > 0.6f;
+                const bool fresh   = sf.trig_down[h] && !was;
+                if (sf.trig_down[h] || action) {
+                    sf.trig_up_since[h] = now;
+                }
+                const bool let_go  = (pull < 0.3f && !action) || (!action && now - sf.trig_up_since[h] >= std::chrono::milliseconds(500));
+                if (frame_controllers) {
+                    sf.trig_withheld[h] = false;
+                } else if (sf.active && !frame_or_menu) {
+                    sf.trig_withheld[h] = true;
+                } else if (let_go) {
+                    sf.trig_withheld[h] = false;
+                }
+                if (frame_or_menu) {
+                    if (left) {
+                        sf.lb_until = {};
+                    } else {
+                        sf.rb_on = false;
+                    }
+                    continue;
+                }
+                if (!sf.trig_withheld[h]) { // (the review: an LB tap under way keeps its length; RB ends with its trigger)
+                    if (!left) {
+                        sf.rb_on = false;
+                    }
+                    continue;
+                }
+                if (left && fresh && sf.active) {
+                    sf.lb_until = now + kThumbTap;
+                    if (sf.trig_logs < 20) {
+                        ++sf.trig_logs;
+                        spdlog::info("[Buttons] (fix208) the shift: the left trigger taps LB{}", GameFlow::isShowingMenu() ? " (the menu's previous tab)" : "");
+                    }
+                }
+                if (!left) {
+                    if (fresh && sf.active) {
+                        sf.rb_on = true;
+                        if (sf.trig_logs < 20) {
+                            ++sf.trig_logs;
+                            spdlog::info("[Buttons] (fix208) the shift: the right trigger holds RB{}", GameFlow::isShowingMenu() ? " (the menu's next tab)" : "");
+                        }
+                    } else if (!sf.trig_down[h]) {
+                        sf.rb_on = false;
+                    }
+                }
+            }
+            withhold_trigger(true, sf.trig_withheld[0]);
+            withhold_trigger(false, sf.trig_withheld[1]);
         }
-        // The tap itself: added after the menu button's Start and Back below (which set both each poll).
-        temple_start_tap = now < tm.start_until;
-        temple_click_taken = tm.taken;
-        temple_click_game_left = tm.game_click == 0;
+        if (!raw_a) {
+            sf.a_taken   = false;
+            sf.a_swallow = false;
+        }
+        if (!raw_b) {
+            sf.b_taken   = false;
+            sf.b_swallow = false;
+        }
+        sf.was[0] = raw[0];
+        sf.was[1] = raw[1];
+        sf.a_was  = raw_a;
+        sf.b_was  = raw_b;
+        send_ab[0]        = raw_a && !sf.a_taken && !sf.a_swallow;
+        send_ab[1]        = raw_b && !sf.b_taken && !sf.b_swallow;
+        shift_start_tap   = now < sf.start_until;
+        shift_lb          = now < sf.lb_until;
+        shift_rb          = sf.rb_on;
+        shift_dpad        = now < sf.dpad_until ? sf.dpad_bit : 0;
+        shift_stick_taken = sf.stick_taken;
     }
-
-    const auto& b_button_left = !wants_swap ? m_action_b_button_left : m_action_b_button_right;
-    const auto& b_button_right = !wants_swap ? m_action_b_button_right : m_action_b_button_left;
-
-    const auto is_right_b_button_down = is_action_active_any_joystick(b_button_right);
-    const auto is_left_b_button_down = is_action_active_any_joystick(b_button_left);
 
     // (fix194) The face buttons. As printed (setting FaceButtonsAsPrinted, on by default): each Touch button sends the game's button of
     // the same letter (right A = A, right B = B, left X = X, left Y = Y), so the game's prompts name the button to press, and back (B, the
@@ -340,11 +540,13 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // old layout exactly, the hands swapped with Swap Controller Inputs as before (right A = A, left X = B, right B = Y, left Y = X).
     // Starfield's own actions: A use, take, talk (menus: select); B sneak (menus: back); X reload, held: your weapons put away or drawn
     // (menus: drop, transfer; build mode: delete); Y jump, in the air the boost pack (menus: favorite; Settings: defaults).
+    // (fix208) From the four buttons as the shift leaves them (send_ab, send_xy: Touch A, B, X, Y).
     const bool as_printed = GameFlow::gStore.internalSettings.faceButtonsAsPrinted;
-    const bool face_a = as_printed ? is_action_active_any_joystick(m_action_a_button_right) : is_right_a_button_down; // the game's A
-    const bool face_b = as_printed ? is_action_active_any_joystick(m_action_b_button_right) : is_left_a_button_down;  // the game's B
-    const bool face_x = as_printed ? is_action_active_any_joystick(m_action_a_button_left) : is_left_b_button_down;   // the game's X (reload)
-    const bool face_y = as_printed ? is_action_active_any_joystick(m_action_b_button_left) : is_right_b_button_down;  // the game's Y
+    const bool touch_a = send_ab[0], touch_b = send_ab[1], touch_x = send_xy[0], touch_y = send_xy[1];
+    const bool face_a = as_printed ? touch_a : (!wants_swap ? touch_a : touch_x); // the game's A
+    const bool face_b = as_printed ? touch_b : (!wants_swap ? touch_x : touch_a); // the game's B
+    const bool face_x = as_printed ? touch_x : (!wants_swap ? touch_y : touch_b); // the game's X (reload)
+    const bool face_y = as_printed ? touch_y : (!wants_swap ? touch_b : touch_y); // the game's Y
 
     if (g_framework->is_drawing_ui()) {
         // (fix179, the review) A Y press held back below ends here: the mod's menu has the buttons now; no tap of X once it closes, and a
@@ -373,6 +575,19 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
             sh.grip_until[0] = sh.grip_until[1] = {};
             sh.menu_was     = true; // (fix194, the review) the mod's menu counts as a place: closing it starts the touch guard's window
         }
+        // (fix208, the review) The right stick's jump and crouch: nothing held on, and a push still held as the menu closes counts only once
+        // the stick has been back in the middle.
+        g_stick_jump.jump_held    = false;
+        g_stick_jump.jump_armed   = false;
+        g_stick_jump.crouch_armed = false;
+        g_stick_jump.crouch_until = {};
+        // (fix209, the review) B and Y's shoulder jobs likewise: no LB tap running on, and a B held as its RB through the menu gives nothing more.
+        g_face_shoulders.lb_until    = {};
+        if (g_face_shoulders.b_rb) {
+            g_face_shoulders.b_cut = true;
+        }
+        // (fix212) A B grenade in your hand is dropped as the mod's menu opens (the game would throw it as its button goes).
+        HandActions::SetButtonGrenade(false, g_face_shoulders.b_rb, g_face_shoulders.serial);
         return;
     }
 
@@ -390,12 +605,102 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         }
     }
 
-    if (face_b) { // (fix194: Touch B as printed, Touch X in the old layout)
-        pXinputGamepad->wButtons |= XINPUT_GAMEPAD_B;
-    }
-
-    if (face_y) { // (fix194: Touch Y as printed, Touch B in the old layout)
-        pXinputGamepad->wButtons |= XINPUT_GAMEPAD_Y;
+    // (fix209) In play, B and Y have the shoulder buttons' jobs: B is the grenade (the game's RB, held while B is: readied, thrown as it is let
+    // go) and Y the hand scanner (a tap of the game's LB, as the left thumbrest's: on or off), since the right stick jumps and crouches there.
+    // Exactly where that stick does (on foot in first person with "Level view" on; not in menus, conversations, build mode, the favorites,
+    // seats or the pilot's seat, on ladders or the flat screen, nor while the game holds you still), except that Y also works with the hand
+    // scanner up (its LB closes it); B there stays the game's B (the scanner's back), not RB (its surface map). With "Level view" off Y jumps
+    // and B crouches as before (the stick does not then), and the old face-button layout is left as it was. Each press keeps the job it began
+    // with until let go (a B held as a menu opens gives no back there; its RB just ends). Y's press is the shift's lone one (its chord wait
+    // first). The LB and RB go in with the others' after the menu pointer's filter (below), never together in play.
+    bool b_rb_now = false; // the game's RB from B now
+    bool b_power_now = false; // (fix211) the game's LB + RB from B now (your power)
+    bool y_lb_now = false; // the game's LB from Y now (its tap)
+    {
+        auto&      fs          = g_face_shoulders;
+        const bool remap_place = as_printed && GameFlow::gStore.internalSettings.levelView && GameFlow::isInFirstPerson() &&
+                                 !GameFlow::isShowingMenu() && !GameFlow::isInDialogue() && !GameFlow::isWorkshopShown() &&
+                                 !GameFlow::isFavoritesShown() && !FavoritesWheel::IsOpen() && !GameFlow::isPilotingShip() &&
+                                 !LeftWeapon::PlayerSeated() && !GameFlow::isOnLadder() && !LadderClimb::HeadWanted() && !GameFlow::isImmovable() &&
+                                 !GameFlow::isControlledByAI() && !ModSettings::showFlatScreenDisplay();
+        const bool scanner = GameFlow::isScannerOpen();
+        if (face_b && !fs.b_was) {
+            // (The review) A press begun in such a place, or within kAfterMenu of one closing (the thumbrests' guard's own places: a menu, a
+            // conversation, build mode, the hand scanner, the mod's menu; as last looked at), or while climbing: nothing until let go.
+            const auto& g           = g_shoulders;
+            const bool  after_place = g.menu_was || (g.menu_closed_at != Shoulders::Clock::time_point{} && now - g.menu_closed_at < kAfterMenu);
+            fs.b_rb  = remap_place && !scanner; // (B's job in play: the grenade, or (fix211) the power)
+            // (fix211) "B in play: Power": the press is your power, once a press however long B is held. Only with neither LB nor RB in the
+            // last report (a scanner tap, a grenade's RB, the thumbrests': never mixed with them). (fix212) Cast by HandActions as a palm
+            // push is (LB + RB for 200 ms, its guards; aimed along your hand with no weapon out, else as the game aims).
+            fs.b_power = fs.b_rb && GameFlow::gStore.internalSettings.bButtonPower;
+            // (fix212) A grenade press while a grenade is in your hand (the shoulder gesture's): nothing until let go. (The review: one made
+            // while the last one is still being thrown waits in HandActions instead, and is taken then if B is still held.)
+            const bool still_owned = fs.b_rb && !fs.b_power && HandActions::GrenadeInHand();
+            fs.b_cut   = fs.b_rb && (after_place || Climbing::Active() || (fs.b_power && (g.lb_in_last || g.rb_in_last)) || still_owned);
+            ++fs.serial; // (fix212) each press its own number, for HandActions' answer
+            if (fs.b_rb && fs.logs < 20) {
+                ++fs.logs;
+                spdlog::info("[Buttons] (fix209) B in play: {}",
+                    fs.b_cut ? (Climbing::Active()                               ? "nothing while climbing (until let go)"
+                                : after_place                                    ? "nothing just after a menu closed (until let go)"
+                                : still_owned                                    ? "(fix212) nothing: a grenade is in your hand (until let go)"
+                                                                                 : "(fix211) no power: LB or RB is already held (until let go)")
+                    : fs.b_power ? "(fix211) your power (asked of HandActions: cast as the palm push)"
+                                 : "the grenade (fix212: readied in your hand by HandActions, or RB held while B is if it is refused)");
+            }
+        }
+        if (!face_b) {
+            fs.b_rb    = false;
+            fs.b_cut   = false;
+            fs.b_power = false;
+        }
+        fs.b_was = face_b;
+        // (The review) Its place ended while held (a menu opened...): this press is done, no RB again (a second grenade) until let go.
+        if (fs.b_rb && !(remap_place && !scanner)) {
+            fs.b_cut = true;
+        }
+        // (The review) Y's tap ends with its place.
+        if (!remap_place) {
+            fs.lb_until = {};
+        }
+        if (face_y && !fs.y_was) {
+            fs.y_lb = remap_place;
+            if (fs.y_lb) {
+                fs.lb_until = now + kThumbTap;
+                if (fs.logs < 20) {
+                    ++fs.logs;
+                    spdlog::info("[Buttons] (fix209) Y in play: the hand scanner (an LB tap){}", scanner ? ", closing it" : "");
+                }
+            }
+        }
+        if (!face_y) {
+            fs.y_lb = false;
+        }
+        fs.y_was = face_y;
+        // (fix212) B's grenade: HandActions readies it in your hand (its copy shown with no weapon in your hands) and holds RB itself
+        // (PressGrenade) until B is let go, then throws it with your hand's swing; told each poll. Only a press it refused (a melee weapon to
+        // throw in that hand, something held in it, no grenade equipped...) is fix209's RB held while B is.
+        const bool b_grenade = fs.b_rb && !fs.b_power && !fs.b_cut && remap_place && !scanner;
+        HandActions::SetButtonGrenade(b_grenade, fs.b_rb && !fs.b_power && fs.b_cut, fs.serial);
+        b_rb_now    = b_grenade && HandActions::ButtonGrenadeAnswer(fs.serial) == 0;
+        b_power_now = HandActions::PressPower() && fs.b_power; // (fix212: HandActions sends it, PressPower)
+        // (fix212) B's power asked of HandActions: the press's number, and whether B is still held for it (a press refused for the cooldown
+        // or a grenade is tried again for 400 ms while it is).
+        HandActions::RequestButtonPower(fs.b_power && !fs.b_cut ? fs.serial : fs.power_asked, fs.b_power && !fs.b_cut && face_b && remap_place && !scanner);
+        if (fs.b_power && !fs.b_cut) {
+            fs.power_asked = fs.serial;
+        }
+        if (HandActions::PressPower()) {
+            fs.lb_until = {}; // (fix211) no scanner tap of Y's during a power (its LB would outlast the power's)
+        }
+        y_lb_now = now < fs.lb_until && remap_place;
+        if (face_b && !fs.b_rb) { // (fix194: Touch B as printed, Touch X in the old layout)
+            pXinputGamepad->wButtons |= XINPUT_GAMEPAD_B;
+        }
+        if (face_y && !fs.y_lb) { // (fix194: Touch Y as printed, Touch B in the old layout)
+            pXinputGamepad->wButtons |= XINPUT_GAMEPAD_Y;
+        }
     }
 
     // (fix179) The reload button (the game's X; fix194: Touch X as printed, Touch Y in the old layout) held with only the left hand's weapon
@@ -515,8 +820,12 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // (A trigger that is the menu pointer's is not pulled for the game.)
     const bool left_trigger_pointing = (pointer_triggers & (wants_swap ? 2 : 1)) != 0;
     const bool right_trigger_pointing = (pointer_triggers & (wants_swap ? 1 : 2)) != 0;
-    const bool left_trigger_raw = is_action_active(m_action_trigger, left_joystick) && !left_trigger_pointing;
-    const bool right_trigger_raw = is_action_active(m_action_trigger, right_joystick) && !right_trigger_pointing;
+    // (fix208) Nor a trigger the shift has (its LB / RB, above): withheld until let go. (The game's left trigger is the right controller's
+    // with Swap Controller Inputs.)
+    const bool left_trigger_shift = g_shift.trig_withheld[wants_swap ? 1 : 0];
+    const bool right_trigger_shift = g_shift.trig_withheld[wants_swap ? 0 : 1];
+    const bool left_trigger_raw = is_action_active(m_action_trigger, left_joystick) && !left_trigger_pointing && !left_trigger_shift;
+    const bool right_trigger_raw = is_action_active(m_action_trigger, right_joystick) && !right_trigger_pointing && !right_trigger_shift;
     const bool left_grip_raw = is_action_active(m_action_grip, left_joystick);
     const bool right_grip_raw = is_action_active(m_action_grip, right_joystick);
     // (fix171) The favorites wheel (a Spell Wheel VR-style wheel in place of the game's): the left grip held, then the left
@@ -564,9 +873,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         const bool left_grip_busy = HandGrab::SuppressLeftGripDpad() || HandGrab::HoldingWith(true) || Physical::HoldingPerson(true) ||
                                     left_grip_climbs || Climbing::Active() || HandActions::GripIsShoulder(true) || MeleeThrow::Available(true) ||
                                     MeleeThrow::Away(true) || gun_grip; // (fix198: sprinting with the gun in both hands)
-        // (fix205: not the right temple's click for the Data menu, the game's left stick click with Swap Controller Inputs, its grip squeezed
-        // after it began.)
-        if (is_left_joystick_click_down && is_left_grip_down && !left_grip_busy && !(temple_click_taken && temple_click_game_left)) {
+        if (is_left_joystick_click_down && is_left_grip_down && !left_grip_busy) {
             ToggleFlatScreen("the left grip held with the left stick clicked");
         }
     }
@@ -591,8 +898,33 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         pXinputGamepad->wButtons |= XINPUT_GAMEPAD_BACK;
         pXinputGamepad->wButtons &= ~XINPUT_GAMEPAD_START;
     }
-    // (fix205) The Data menu at your right temple (above): its tap of Start (never with Back).
-    if (temple_start_tap) {
+    // (fix208) No third person from the controllers: the game's View (Back) switches first and third person in play, so it is sent only in
+    // a menu (its own jobs there: the star map's missions...) and in build mode (its view), from any route (left grip + the menu or system
+    // button, the Steam Frame's View button). Only a press begun there, and only while still there: a Back held as the menu closes ends with
+    // it. A menu counts while a full-screen menu is drawn (not the moments one is counted as shown after closing). In play the left grip +
+    // menu button then sends nothing (neither View nor Start). Logged once.
+    {
+        static bool back_was = false, back_ok = false, back_logged = false;
+        const bool  back_now = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_BACK) != 0;
+        const bool  place    = (GameFlow::isShowingMenu() && GameFlow::isFullscreenMenuDrawnWithin(100)) || GameFlow::isWorkshopShown(100);
+        if (back_now && !back_was) {
+            back_ok = place;
+        }
+        if (!back_now) {
+            back_ok = false;
+        }
+        back_was = back_now;
+        if (back_now && !(back_ok && place)) {
+            pXinputGamepad->wButtons &= ~XINPUT_GAMEPAD_BACK;
+            if (!back_logged) {
+                back_logged = true;
+                spdlog::info("[Buttons] (fix208) the game's View (Back) kept from play (it switches to third person there): sent only in menus and "
+                             "build mode");
+            }
+        }
+    }
+    // (fix208) The shift (above): Touch A taps Start.
+    if (shift_start_tap) {
         pXinputGamepad->wButtons |= XINPUT_GAMEPAD_START;
         pXinputGamepad->wButtons &= ~XINPUT_GAMEPAD_BACK;
     }
@@ -649,6 +981,10 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         static auto fav_last    = std::chrono::steady_clock::time_point{};
         static bool fav_deferred = false; // (a left pull with the grip held: chosen as it is let go, if the stick stayed still)
         static bool fav_moved    = false;
+        // (fix208, the review) A left trigger the shift has: no choice deferred from it (its let-go would choose).
+        if (left_trigger_shift) {
+            fav_deferred = false;
+        }
         // (Only while the menu is drawn now: a pull in its last moments, closing, is play's; the review.)
         const bool  favorites   = GameFlow::isFavoritesDrawnNow();
         const auto  stick       = get_joystick_axis(m_left_joystick);
@@ -1044,17 +1380,49 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         pXinputGamepad->wButtons |= XINPUT_GAMEPAD_DPAD_LEFT;
     }
 
-    const auto left_joystick_axis = get_joystick_axis(left_joystick);
-    const auto right_joystick_axis = get_joystick_axis(right_joystick);
+    // (fix208) The shift's D-pad (the right controller's stick while X + Y are held): in menus and in play, also while the favorites wheel
+    // can be used (a chord made on purpose; the left grip + left trigger + left stick combo keeps the wheel's rule above).
+    if (shift_dpad != 0 && !wheel.open) { // (the review: not while the favorites wheel is open, its slots being the D-pad's there)
+        pXinputGamepad->wButtons |= shift_dpad;
+    }
+
+    // (fix208) The right controller's stick while it is the shift's D-pad: nothing from it for the game (no turning, no walking with Swap
+    // Controller Inputs, no scrolling where you point) until it is back in the middle.
+    const auto no_stick = decltype(get_joystick_axis(m_right_joystick)){};
+    const auto left_joystick_axis = shift_stick_taken && wants_swap ? no_stick : get_joystick_axis(left_joystick);
+    const auto right_joystick_axis = shift_stick_taken && !wants_swap ? no_stick : get_joystick_axis(right_joystick);
 
     const auto true_left_joystick_axis = get_joystick_axis(m_left_joystick);
-    const auto true_right_joystick_axis = get_joystick_axis(m_right_joystick);
+    const auto true_right_joystick_axis = shift_stick_taken ? no_stick : get_joystick_axis(m_right_joystick);
 
     pXinputGamepad->sThumbLX = (int16_t)std::clamp<float>(((float)pXinputGamepad->sThumbLX + left_joystick_axis.x * 32767.0f), -32767.0f, 32767.0f);
     pXinputGamepad->sThumbLY = (int16_t)std::clamp<float>(((float)pXinputGamepad->sThumbLY + left_joystick_axis.y * 32767.0f), -32767.0f, 32767.0f);
 
     pXinputGamepad->sThumbRX = (int16_t)std::clamp<float>(((float)pXinputGamepad->sThumbRX + right_joystick_axis.x * 32767.0f), -32767.0f, 32767.0f);
     pXinputGamepad->sThumbRY = (int16_t)std::clamp<float>(((float)pXinputGamepad->sThumbRY + right_joystick_axis.y * 32767.0f), -32767.0f, 32767.0f);
+
+    // Touching the thumbrest allows us to use the thumbstick as a dpad.  Additional options are for controllers without capacitives/games that rely solely on DPad
+    // (Not while the left grip reaches for or holds an object: the left stick keeps walking. fix143: nor on a ladder: the grips climb it.)
+    const bool on_ladder = GameFlow::isOnLadder();
+    // (fix156) The left grip and the left trigger held together (the favorites opened by holding the left grip and
+    // trigger while using the left stick, not by the grip alone): the grip alone keeps the stick walking (it throws the left hand's weapon, and
+    // the hand grab's squeeze). The alternative layout keeps the grip alone (its grip and trigger together are LB).
+    const bool alternative_layout = GameFlow::gStore.internalSettings.alternativeJoyLayout;
+    // (Not while the left hand's weapon is thrown: its trigger guides it and its grip calls it back; nor, in the alternative layout, the
+    // grip alone while a left weapon is held: that grip throws it. The review.)
+    const bool dpad_combo = is_left_grip_down && !gun_grip && !MeleeThrow::Away(true) && // (fix198: not the gun's grip, held in both hands)
+                            (alternative_layout ? !LeftWeapon::Held() : is_left_trigger_down && !fav_held[0]);
+    // (fix166) While the favorites wheel is open the left stick alone moves through its slots (its D-pad), as the combo does, and does not walk
+    // (the left stick is needed to move through every menu screen; the wheel's slots are the D-pad's: a helper's research).
+    const bool favorites_open = GameFlow::isFavoritesDrawnNow(); // (drawn now: not the 0.3 s after it closes, when the stick walks again; the review)
+    // (fix171) The combo's D-pad not in play while the favorites wheel can be used there (its gesture opens the wheel instead; the stick walks).
+    // (fix175) The left grip taken as LB (the star map, build mode, the scanner: HandActions::GripIsShoulder) leaves the hand grab, which then
+    // counted it as another action's grip and kept the combo's D-pad from the game (SuppressLeftGripDpad); it grabs nothing there: the combo
+    // stays (the star map's pan, build mode's list and variants).
+    const bool combo_dpad_now = ((dpad_combo && !wheel.dpad) || favorites_open) && (!HandGrab::SuppressLeftGripDpad() || HandActions::GripIsShoulder(true)) && !on_ladder;
+    // (fix208, the review) With Swap Controller Inputs that D-pad is read from the turning stick (the left controller's): its pushes then
+    // neither snap-turn you nor jump or crouch (below).
+    const bool turn_stick_dpad = wants_swap && combo_dpad_now;
 
     // Turning with the right stick, on foot in first person: snap in fixed steps, or smooth at a set
     // speed. Menus, the pilot's seat and third person keep the stick as it is.
@@ -1096,7 +1464,8 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
             const float x = right_joystick_axis.x;
             if (std::abs(x) < kSnapRearm) {
                 snap_armed = true;
-            } else if (snap_armed && std::abs(x) >= kSnapTrigger && now - last_snap >= std::chrono::milliseconds(200)) {
+            } else if (snap_armed && std::abs(x) >= kSnapTrigger && now - last_snap >= std::chrono::milliseconds(200) &&
+                       !turn_stick_dpad) { // (fix208, the review: not the D-pad combo's push, with Swap Controller Inputs)
                 snap_armed = false;
                 last_snap = now;
                 GameFlow::pendingSnapYaw.fetch_add(glm::radians(std::clamp(turn.snapTurnDegrees, 5.0f, 180.0f)) * (x > 0.0f ? 1.0f : -1.0f));
@@ -1137,25 +1506,62 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     }
 
 
-    // Touching the thumbrest allows us to use the thumbstick as a dpad.  Additional options are for controllers without capacitives/games that rely solely on DPad
-    // (Not while the left grip reaches for or holds an object: the left stick keeps walking. fix143: nor on a ladder: the grips climb it.)
-    const bool on_ladder = GameFlow::isOnLadder();
-    // (fix156) The left grip and the left trigger held together (the favorites opened by holding the left grip and
-    // trigger while using the left stick, not by the grip alone): the grip alone keeps the stick walking (it throws the left hand's weapon, and
-    // the hand grab's squeeze). The alternative layout keeps the grip alone (its grip and trigger together are LB).
-    const bool alternative_layout = GameFlow::gStore.internalSettings.alternativeJoyLayout;
-    // (Not while the left hand's weapon is thrown: its trigger guides it and its grip calls it back; nor, in the alternative layout, the
-    // grip alone while a left weapon is held: that grip throws it. The review.)
-    const bool dpad_combo = is_left_grip_down && !gun_grip && !MeleeThrow::Away(true) && // (fix198: not the gun's grip, held in both hands)
-                            (alternative_layout ? !LeftWeapon::Held() : is_left_trigger_down && !fav_held[0]);
-    // (fix166) While the favorites wheel is open the left stick alone moves through its slots (its D-pad), as the combo does, and does not walk
-    // (the left stick is needed to move through every menu screen; the wheel's slots are the D-pad's: a helper's research).
-    const bool favorites_open = GameFlow::isFavoritesDrawnNow(); // (drawn now: not the 0.3 s after it closes, when the stick walks again; the review)
-    // (fix171) The combo's D-pad not in play while the favorites wheel can be used there (its gesture opens the wheel instead; the stick walks).
-    // (fix175) The left grip taken as LB (the star map, build mode, the scanner: HandActions::GripIsShoulder) leaves the hand grab, which then
-    // counted it as another action's grip and kept the combo's D-pad from the game (SuppressLeftGripDpad); it grabs nothing there: the combo
-    // stays (the star map's pan, build mode's list and variants).
-    if (((dpad_combo && !wheel.dpad) || favorites_open) && (!HandGrab::SuppressLeftGripDpad() || HandActions::GripIsShoulder(true)) && !on_ladder) {
+    // (fix208) Jump and crouch on the right stick (the turning stick: the right controller's, the left one's with Swap Controller Inputs), on
+    // foot in play: pushed up, the game's Y (jump; held as long as the push, so a boost pack that is held keeps going), pushed down, a tap of
+    // the game's B (sneak: one switch for each push). Only with "Level view" on, as there the stick's up and down look nowhere (with it off they
+    // tilt your view, as before). A push counts when it is mostly up or down (past 0.7, sideways less than 0.5: a turn's push is sideways); the
+    // jump ends below 0.4, and the next push needs the stick back in the middle first (the review: both ways under 0.4, so a push swung round
+    // to the side and back is no new one). Not in menus, conversations, build mode, the hand scanner or the favorites, in the pilot's seat or
+    // any seat, on a ladder, in third person, on the flat screen, while the game holds you still, nor from the shift's D-pad or (with Swap
+    // Controller Inputs) the left grip's D-pad combo, which read this stick then. (Climbing: allowed, as Y and B are there.) The face buttons'
+    // Y and B work as before. Its state is g_stick_jump, reset while the mod's menu is drawn.
+    {
+        auto&       sj    = g_stick_jump;
+        const auto& st    = GameFlow::gStore.internalSettings;
+        const bool  place = st.levelView && GameFlow::isInFirstPerson() && !GameFlow::isShowingMenu() && !GameFlow::isInDialogue() &&
+                           !GameFlow::isWorkshopShown() && !GameFlow::isScannerOpen() && !GameFlow::isFavoritesShown() && !wheel.open &&
+                           !GameFlow::isPilotingShip() && !LeftWeapon::PlayerSeated() && !GameFlow::isOnLadder() && !LadderClimb::HeadWanted() &&
+                           !GameFlow::isImmovable() && !GameFlow::isControlledByAI() && !ModSettings::showFlatScreenDisplay() && !shift_stick_taken &&
+                           !turn_stick_dpad;
+        const float x        = right_joystick_axis.x;
+        const float y        = right_joystick_axis.y;
+        const bool  centered = std::max(std::abs(x), std::abs(y)) < 0.4f;
+        if (!place) {
+            sj.jump_held    = false;
+            sj.jump_armed   = centered; // (a push held as play comes back counts only after the stick is back)
+            sj.crouch_armed = centered;
+        } else {
+            if (sj.jump_held && y < 0.4f) {
+                sj.jump_held = false;
+            }
+            if (centered) {
+                sj.jump_armed   = true;
+                sj.crouch_armed = true;
+            } else if (sj.jump_armed && y > 0.7f && std::abs(x) < 0.5f) {
+                sj.jump_armed = false;
+                sj.jump_held  = true;
+                if (sj.logs < 20) {
+                    ++sj.logs;
+                    spdlog::info("[Buttons] (fix208) the right stick pushed up: jump (the game's Y, held while pushed)");
+                }
+            } else if (sj.crouch_armed && y < -0.7f && std::abs(x) < 0.5f) {
+                sj.crouch_armed = false;
+                sj.crouch_until = now + kShiftTap;
+                if (sj.logs < 20) {
+                    ++sj.logs;
+                    spdlog::info("[Buttons] (fix208) the right stick pushed down: crouch (a tap of the game's B)");
+                }
+            }
+        }
+        if (sj.jump_held) {
+            pXinputGamepad->wButtons |= XINPUT_GAMEPAD_Y;
+        }
+        if (place && now < sj.crouch_until) {
+            pXinputGamepad->wButtons |= XINPUT_GAMEPAD_B;
+        }
+    }
+
+    if (combo_dpad_now) { // (fix208: worked out above the turning, which it stops with Swap Controller Inputs)
 
         float ty{0.0f};
         float tx{0.0f};
@@ -1245,7 +1651,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         // combo tapped LB first: the planet's resources view, a change of build category. The right grip's RB stays at once, and the scanner's
         // LB too (it closes the scanner; no combo means anything there).
         if (sh.grip_queued[0] && sh.left_waits) {
-            const bool  trigger = is_action_active(m_action_trigger, left_joystick); // (pointing with it or not)
+            const bool  trigger = is_action_active(m_action_trigger, left_joystick) && !left_trigger_shift; // (pointing with it or not; fix208: not the shift's)
             const char* joined  = trigger ? "the left trigger" : system_button_down ? "the menu button"
                                 : is_left_joystick_click_down || is_right_joystick_click_down ? "a stick click" : nullptr;
             if (joined != nullptr) {
@@ -1264,6 +1670,15 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
 
     // While the menu pointer is in use: no sticks, triggers or shoulder buttons for the game (they would switch it to gamepad mode,
     // which hides its menu cursor); a stick's up and down scrolls instead.
+    // (fix208) The shift's LB and RB (its triggers) are added after the filter, below: as the grips' taps, no mode key meanwhile.
+    const bool shift_shoulders = (shift_lb || shift_rb) && !grenade_button_owned && !wheel.open;
+    if (shift_shoulders) {
+        MenuPointer::HoldModeKey();
+    } else if (shift_lb || shift_rb) {
+        // (The review) Skipped (a grenade owns RB, or the favorites wheel is open): done, not sent later without a fresh pull.
+        g_shift.rb_on    = false;
+        g_shift.lb_until = {};
+    }
     const bool rb_before_filter = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0; // (fix192)
     const bool lb_before_filter = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;  // (fix192, the review)
     MenuPointer::FilterGamepad(pXinputGamepad, true_left_joystick_axis.y, true_right_joystick_axis.y);
@@ -1298,6 +1713,36 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     MenuPointer::StickSideways(pXinputGamepad, true_left_joystick_axis.x);
     // (fix175) The star map: the right stick's up and down zoom there whether you point or not (pointing: the mouse wheel, above; else RT/LT).
     MenuPointer::StarMapZoom(pXinputGamepad);
+    // (fix208) The shift's triggers: LB tapped, RB held, after the pointer's filter (in a menu they are its tabs, also while you point). The
+    // rule at the end keeps them from being handed over together in play.
+    if (shift_shoulders) {
+        WORD add = static_cast<WORD>((shift_lb ? XINPUT_GAMEPAD_LEFT_SHOULDER : 0) | (shift_rb ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0));
+        // (The review) Both at once in play (the alternative layout lets them through the rule at the end): only the one already in the last
+        // report (LB if both are new), never the game's power.
+        if (shift_lb && shift_rb && !GameFlow::isShowingMenu()) {
+            add &= static_cast<WORD>(~((sh.rb_in_last && !sh.lb_in_last) ? XINPUT_GAMEPAD_LEFT_SHOULDER : XINPUT_GAMEPAD_RIGHT_SHOULDER));
+        }
+        pXinputGamepad->wButtons |= add;
+    }
+    // (fix209) B's RB (the grenade) and Y's LB tap (the hand scanner) in play (above): not while a grenade from the shoulder owns RB or the
+    // favorites wheel is open. Never making LB and RB together with any other lane's (the thumbrests, the Index pads, the Frame bumpers, the
+    // shift's triggers, the temples', in any layout): then only the one already in the last report (LB if both are new) is kept.
+    if ((b_rb_now || y_lb_now) && !grenade_button_owned && !wheel.open) {
+        constexpr WORD kBothShoulders = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        WORD add = static_cast<WORD>((y_lb_now ? XINPUT_GAMEPAD_LEFT_SHOULDER : 0) | (b_rb_now ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0));
+        if (((pXinputGamepad->wButtons | add) & kBothShoulders) == kBothShoulders && !HandActions::PressPower()) {
+            const WORD keep = (sh.rb_in_last && !sh.lb_in_last) ? XINPUT_GAMEPAD_RIGHT_SHOULDER : XINPUT_GAMEPAD_LEFT_SHOULDER;
+            add &= static_cast<WORD>(~(kBothShoulders & ~keep));
+            if ((pXinputGamepad->wButtons & ~keep & kBothShoulders) != 0) {
+                add = 0; // (the other one is already there from another lane: this one waits)
+            }
+            if (y_lb_now && (add & XINPUT_GAMEPAD_LEFT_SHOULDER) == 0 && !g_face_shoulders.drop_logged) {
+                g_face_shoulders.drop_logged = true;
+                spdlog::info("[Buttons] (fix209) Y's LB (the scanner) dropped: RB was held (LB and RB together would be your power); logged once");
+            }
+        }
+        pXinputGamepad->wButtons |= add;
+    }
 
     {
         // (A squeeze is meant; a thumb resting on the right thumbrest often is not: its RB, reaching the star map while you neither point nor
@@ -1346,7 +1791,8 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // are asked for (LB kept if both are new). (In a menu LB and RB are its tabs, no power: left as they come; the review.)
     {
         constexpr WORD kBoth = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER;
-        if ((pXinputGamepad->wButtons & kBoth) == kBoth && !HandActions::PressPower() && !GameFlow::gStore.internalSettings.alternativeJoyLayout &&
+        if ((pXinputGamepad->wButtons & kBoth) == kBoth && !HandActions::PressPower() && !b_power_now && // (fix211: nor B's power)
+            !GameFlow::gStore.internalSettings.alternativeJoyLayout &&
             !GameFlow::isShowingMenu()) {
             const bool keep_rb = sh.rb_in_last && !sh.lb_in_last;
             pXinputGamepad->wButtons &= ~(keep_rb ? XINPUT_GAMEPAD_LEFT_SHOULDER : XINPUT_GAMEPAD_RIGHT_SHOULDER);
@@ -1368,6 +1814,16 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         if (sh.rb_in_last) {
             sh.rb_sent = now;
         }
+    }
+    // (fix209, the review) B's RB sent last time and missing from this report (taken by a rule above): that press is done (a fresh RB later
+    // would ready a second grenade), nothing more until B is let go.
+    {
+        auto&      fs = g_face_shoulders;
+        const bool rb = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
+        if (fs.b_sent && !rb && fs.b_rb && !fs.b_power) {
+            fs.b_cut = true;
+        }
+        fs.b_sent = b_rb_now && rb;
     }
     // (fix165) What the game gets, counted for the seat log.
     GameFlow::noteButtonsSent(pXinputGamepad->wButtons);

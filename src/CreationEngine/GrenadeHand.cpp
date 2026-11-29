@@ -1686,10 +1686,11 @@ namespace GrenadeHand
         const auto& s = GameFlow::gStore.internalSettings;
         // (fix154) A save asked for: no copies meanwhile (see kSaveBits).
         const bool saving = HoldForSave();
-        UpdateSlot(kGrenade, !saving && s.grenadeInHand && s.shoulderGrenade && HandActions::GrenadeInHand(), HandGrab::ThrowableForm(), 0,
-            saving                                   ? "the game is about to save"
-            : s.grenadeInHand && s.shoulderGrenade ? "the grenade left your hand: thrown, put back, or a menu came"
-                                                     : "the setting was turned off");
+        // (fix212) The gesture's grenade (with its setting on) or B's while no weapon is in your hands: HandActions::GrenadeCopyWanted.
+        UpdateSlot(kGrenade, !saving && s.grenadeInHand && HandActions::GrenadeCopyWanted(), HandGrab::ThrowableForm(), 0,
+            saving             ? "the game is about to save"
+            : s.grenadeInHand ? "the grenade left your hand: thrown, put back, a menu came, or a weapon is in your hands"
+                               : "the setting was turned off");
         // (fix154) The left weapon, as LeftWeapon asks (a menu, a loading screen, the weapon put away, ...: not asked).
         const uintptr_t left = g_left_want.load(std::memory_order_acquire);
         UpdateSlot(kLeftWeapon, !saving && left != 0, left, LeftWeapon::ChoiceSerial(),

@@ -60,6 +60,8 @@ namespace tracking
         glm::mat4  g_aim_rotation{ 1.0f };
         std::atomic<bool> g_aiming_with_hand{ false };
         std::atomic<bool> g_pointing{ false };
+        std::atomic<bool> g_hand_target{ false };   // (fix209) "Target with your hand" this frame
+        std::atomic<bool> g_hand_reach_on{ false }; // (fix209) ...and the near cast may go on to the game's own reach
         // The rotation last written into the game camera, and the engine frame it was written on.
         glm::mat4  g_applied_aim_rotation{ 1.0f };
         int        g_applied_aim_frame{ -1000 };
@@ -100,9 +102,13 @@ namespace tracking
         // Hand interaction: with the weapon put away (or only your fists out), the game picks what is near the right
         // hand (doors, loot, people). Not in menus, conversations, the pilot's seat or on the flat screen. (fix175: nor build mode, where the
         // game's pick from its camera chooses what modify mode works on; no grab or gloves' pull starts there either: HandGrab.)
+        // (fix209) Nor in the hand scanner: while it is open the game makes this same pick its scan pick (50 m long, 1.5 m wide in the logs),
+        // and the near cast at the hand cut it to 0.35 m, so with your weapon put away nothing far could be scanned. The scan pick is the
+        // game's own from your head again; no grip grab or gloves' aim starts while the scanner is open (its grips are LB and RB there
+        // with "The grips as LB and RB in the scanner" on), and hand interaction comes back about 0.3 s after it closes.
         const bool pointing = controllers && settings.handInteract && (!weapon_out || HandGrab::HandsFree()) && GameFlow::isInFirstPerson() &&
                               !GameFlow::isShowingMenu() && !GameFlow::isWorkshopShown() && !GameFlow::isInDialogue() && !GameFlow::isPilotingShip() &&
-                              !ModSettings::showFlatScreenDisplay();
+                              !GameFlow::isScannerOpen() && !ModSettings::showFlatScreenDisplay();
         // Aim with the right hand: always in the "Right hand" aiming mode, and while the body holds a drawn
         // weapon when "Aim with the gun" is on (the gun is in your hand, so shots follow it). Hand interaction
         // does not turn the camera: the game's interaction pick is moved to the hand directly (PointInteract).
@@ -113,7 +119,29 @@ namespace tracking
                                           (ModConstants::aimWithGunHand && body::IsActive() && weapon_out) || building);
         const auto right_aim  = vr->get_aim_transform(vr->get_right_controller_index());
         const auto rotation   = hand ? glm::extractMatrixRotation(right_aim) : vr->get_rotation(0);
-        g_pointing = pointing;
+        // (fix209) "Target with your hand": the game's interaction pick (the use prompt's target) from your hand's pointing ray in play,
+        // also with a weapon out, as Fallout 4 VR and Skyrim VR pick what your controller points at. The game's own from your head in
+        // menus, conversations, build mode, the pilot's seat, third person and on the flat screen, and in the hand scanner (as hand
+        // interaction's, above): its scan pick (50 m, 1.5 m wide in the logs) is made for its circle in the middle of your view (Homard's
+        // Starfield VR, which moves this pick to the controller, keeps the scanner's on the head too). The aim and the shots are not this
+        // pick (the game's aim ray, MuzzleFire), nor is the gun sight.
+        const bool hand_target = controllers && settings.targetWithHand && GameFlow::isInFirstPerson() && !GameFlow::isShowingMenu() &&
+                                 !GameFlow::isWorkshopShown() && !GameFlow::isInDialogue() && !GameFlow::isPilotingShip() &&
+                                 !GameFlow::isScannerOpen() && !ModSettings::showFlatScreenDisplay();
+        if (hand_target != g_hand_target.load()) {
+            static int logs = 0;
+            if (logs < 40) {
+                ++logs;
+                spdlog::info("[Point] (fix209) Target with your hand {} (weapon {}, hand interaction {})",
+                    hand_target                    ? "on: the use prompt is for what your hand points at"
+                    : !settings.targetWithHand     ? "turned off: as before (the prompt near your hand with your weapon put away, else from your head)"
+                                                   : "paused (a menu, a conversation, build mode, the pilot's seat, the hand scanner, third person "
+                                                     "or the flat screen)",
+                    weapon_out ? (HandGrab::HandsFree() ? "out (fists)" : "out") : "put away", pointing ? "on" : "off");
+            }
+        }
+        g_pointing    = pointing;
+        g_hand_target = hand_target;
         PointInteract::Report();
         const auto left_grip  = vr->get_grip_transform(vr->get_left_controller_index());
         const auto left_aim   = vr->get_aim_transform(vr->get_left_controller_index());
@@ -157,6 +185,11 @@ namespace tracking
         // (fix179) Climbing with the hands: after the hand grab and Physical have had the grips (a squeeze is the climb's only when they took
         // nothing with it), before the body places the hands.
         Climbing::Update();
+        // (fix209) Hand interaction's near cast goes on to the game's own reach ("Target with your hand") only while no grip is squeezed and
+        // no hand holds anything: the grips as the hand grab read them this frame (after every grip user above), so the casts made from now
+        // on are near the hand alone while a grip's grab decides (it waits for one: HandGrab, PointInteract::LastCastReachedOn).
+        g_hand_reach_on = hand_target && pointing && !HandGrab::GripDown(false) && !HandGrab::GripDown(true) && !HandGrab::HoldingWith(false) &&
+                          !HandGrab::HoldingWith(true);
         // A power pushed out goes where the hand pushed: the aim follows that push for a moment.
         if (glm::mat4 push_aim{ 1.0f }; controllers && HandActions::AimOverride(push_aim)) {
             std::scoped_lock _{ g_aim_mutex };
@@ -173,6 +206,16 @@ namespace tracking
     bool HandInteract()
     {
         return g_pointing.load();
+    }
+
+    bool TargetWithHand()
+    {
+        return g_hand_target.load();
+    }
+
+    bool HandCastReachesOn()
+    {
+        return g_hand_reach_on.load();
     }
 
     bool StageToWorld(const glm::vec3& stage_point, const glm::vec3& stage_direction, glm::vec3& world_point, glm::vec3& world_direction,

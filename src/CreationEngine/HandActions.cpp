@@ -15,6 +15,7 @@
 
 #include <ModSettings.h>
 
+#include "Framework.hpp"
 #include "Climbing.h"
 #include "CreationEngineSingletonManager.h"
 #include "FavoritesWheel.h"
@@ -153,6 +154,29 @@ namespace HandActions
         std::atomic<int>     g_throws{ 0 };
         std::atomic<int>     g_redirected{ 0 };
         bool                 g_told_none{ false };
+        // (fix212) B's grenade (ModConfig sets these on its poll; Update acts on them): held now, its press cut, the press's number, and
+        // the answer to it. A press taken goes straight to Readied (no reach behind the shoulder: the button is the take), is thrown as B is
+        // let go (the hand's swing, as the gesture's), and its copy shows only while no weapon is in your hands.
+        std::atomic<bool>     g_btn_held{ false };
+        std::atomic<uint32_t> g_btn_press{ 0 };       // (the review) the last press seen held, kept after it is let go (a tap between frames)
+        bool                  g_btn_copy_ok{ false }; // (the review) its copy: decided at the take (no weapon in your hands then), hidden for good once one is
+        std::atomic<int>      g_btn_takes{ 0 };
+        std::atomic<bool>     g_btn_cut{ false };
+        std::atomic<uint32_t> g_btn_serial{ 0 };
+        std::atomic<uint32_t> g_btn_answer_serial{ 0 };
+        std::atomic<int>      g_btn_answer{ -1 };
+        uint32_t              g_btn_seen{ 0 };         // (main thread) the last press looked at
+        bool                  g_nade_button{ false };  // (main thread) the grenade in hand is B's
+        std::atomic<bool>     g_nade_copy{ false };    // its copy in your hand wanted (GrenadeCopyWanted)
+        int                   g_btn_logs{ 0 };
+        // (fix212) B's power: the press's number (ModConfig), the last one acted on, and (a weapon drawn) the moment its launch is the power's.
+        std::atomic<uint32_t> g_power_serial{ 0 };
+        uint32_t              g_power_seen{ 0 };
+        std::atomic<int64_t>  g_power_button_until{ 0 };
+        std::atomic<bool>     g_power_held{ false };    // (the review) B still held for it: a press refused for the cooldown or a grenade is tried
+        int64_t               g_power_retry_until{ 0 }; // again until this (400 ms), while B is held
+        bool                  g_power_retry{ false };
+        int                   g_power_btn_logs{ 0 };
 
         // (fix173) The grips as LB and RB in the hand scanner and the star map (ModConfig taps them): each grip squeezed there, until let go;
         // when ModConfig last tapped for each (its grip read as the runtime's button, which may come a little before or after this one's).
@@ -306,11 +330,15 @@ namespace HandActions
             if (g_rb_down.load()) {
                 // A press the game sees whole. (fix189) Not into a menu: one opening within 0.25 s of readying the grenade got the rest
                 // of the hold as an RB press of its own; let go at once there.
-                g_rb_until = GameFlow::isShowingMenu() ? now : std::max(now, g_rb_since.load() + kMinHoldUs);
+                // (fix212, the review) Nor as the mod's menu opens (its RB would come back as it closes).
+                const bool menu = GameFlow::isShowingMenu() || (g_framework != nullptr && g_framework->is_drawing_ui());
+                g_rb_until      = menu ? now : std::max(now, g_rb_since.load() + kMinHoldUs);
             }
             g_nade        = Nade::Idle;
             g_nade_active = false;
             g_rb_down     = false;
+            g_nade_button = false; // (fix212)
+            g_nade_copy   = false;
         }
 
         // A pointer in launch data to a weapon form (type 0x30 at +0x2e) whose weapon type (its instance data +0x248, general
@@ -463,11 +491,87 @@ namespace HandActions
             const bool     can_take   = settings.shoulderGrenade && play && !HandGrab::HoldingWith(false) && HandGrab::ThrowableEquipped() &&
                                   !HandGrab::PickedWeaponInHands() && !melee_hand && !g_grip_shoulder[1].load();
             g_zone_ready            = can_take && in_zone;
-            if (g_nade != Nade::Idle && !(settings.shoulderGrenade && play)) {
+            // (fix212: B's grenade does not need the shoulder gesture's setting.)
+            if (g_nade != Nade::Idle && !((settings.shoulderGrenade || g_nade_button) && play)) {
                 EndGrenade("dropped (a menu, a conversation, or the setting turned off)", now);
             }
+            // The throw (the gesture's grip let go, or (fix212) B let go): the fastest of the last few hand speeds (as HIGGS throws), where
+            // the hand let go; under kThrowMinSpeed the game's own direction is kept (OnPlayerLaunch).
+            const auto throw_now = [&](const char* how) {
+                glm::vec3 fastest{ 0.0f };
+                for (const auto& v : right.recent) {
+                    if (glm::length(v) > glm::length(fastest)) {
+                        fastest = v;
+                    }
+                }
+                {
+                    std::scoped_lock _{ g_throw_mutex };
+                    g_throw.us             = now;
+                    g_throw.stage_velocity = fastest;
+                    g_throw.stage_point    = hand_at[1];
+                    g_throw.pending        = true;
+                }
+                g_pending_since = now;
+                g_rb_until    = std::max(now, g_rb_since.load() + kMinHoldUs);
+                g_rb_down     = false;
+                g_nade        = Nade::Idle;
+                g_nade_active = false;
+                g_nade_button = false;
+                g_nade_copy   = false;
+                g_thrown_us   = now;
+                HandGrab::MarkBusy(false);
+                const int n = g_throws.fetch_add(1) + 1;
+                if (n <= 20 || n % 10 == 0) {
+                    spdlog::info("[Hands] grenade thrown at {:.1f} m/s{}", glm::length(fastest), how);
+                }
+            };
             switch (g_nade) {
             case Nade::Idle:
+                // (fix212) B pressed for a grenade (ModConfig: in play, where B is the grenade): readied at once in your main hand, as the
+                // gesture's grenade is once the hand leaves the shoulder (RB held from now, PressGrenade), when the gesture could take one:
+                // a grenade equipped, the hand holding nothing, no picked-up weapon in your hands, no melee weapon to throw in it, its grip
+                // not RB here. Refused: ModConfig sends RB itself (fix209's way). Each press answered once. (The review) A press is taken
+                // even if it was let go before this frame (a quick tap: thrown at once below); one made while the last grenade's button is
+                // still held, or its throw not yet launched by the game, waits (no answer yet) and is taken then if B is still held, so a
+                // quick second grenade works as with fix209's RB.
+                if (const uint32_t press = g_btn_press.load(); press != g_btn_seen) {
+                    const int64_t pend    = g_pending_since.load();
+                    const bool    waiting = PressGrenade() || (pend != 0 && now - pend < kThrowWaitUs);
+                    const bool    same    = g_btn_serial.load() == press;
+                    if (waiting && same && g_btn_held.load() && !g_btn_cut.load()) {
+                        break; // (asked again next frame)
+                    }
+                    g_btn_seen          = press;
+                    const auto serial   = press;
+                    const char* refused = same && g_btn_cut.load()                ? "its press was cut"
+                                          : waiting                               ? "let go while the last grenade was still being thrown"
+                                          : !play                                 ? "not in play"
+                                          : HandGrab::HoldingWith(false)          ? "the hand holds something"
+                                          : HandGrab::PickedWeaponInHands()       ? "a picked-up weapon is in your hands"
+                                          : melee_hand                            ? "a melee weapon to throw is in that hand"
+                                          : g_grip_shoulder[1].load()             ? "its grip is RB here"
+                                          : !HandGrab::ThrowableEquipped()        ? "no grenade equipped"
+                                                                                  : nullptr;
+                    if (refused == nullptr) {
+                        g_nade        = Nade::Readied;
+                        g_nade_button = true;
+                        g_nade_active = true;
+                        g_btn_copy_ok = HandGrab::HandsFree(); // (the review: decided now; hidden for good once a weapon is in your hands)
+                        g_rb_since    = now;
+                        g_rb_down     = true;
+                        HandGrab::LeaveGrip(false);
+                        haptics::MeleePulse(false, 0.4f, 0.05f);
+                        g_btn_takes.fetch_add(1);
+                    }
+                    g_btn_answer        = refused == nullptr ? 1 : 0;
+                    g_btn_answer_serial = serial;
+                    if (g_btn_logs < 20) {
+                        ++g_btn_logs;
+                        spdlog::info("[Hands] (fix212) B's grenade: {}{}", refused == nullptr ? "readied in your hand (let go of B to throw it)" : "not taken: ",
+                            refused == nullptr ? (HandGrab::HandsFree() ? "" : "; a weapon is in your hands: no copy shown") : refused);
+                    }
+                    break;
+                }
                 if (pressed[1] && in_zone && settings.shoulderGrenade && play && glm::length(right.velocity) < kTakeSpeed) {
                     if (!can_take) {
                         if (!HandGrab::HoldingWith(false) && !HandGrab::PickedWeaponInHands() && !melee_hand && !g_grip_shoulder[1].load() && !g_told_none) {
@@ -514,35 +618,25 @@ namespace HandActions
                                                                        : "the game readying the grenade (its button held 0.9 s)");
                     }
                 }
-                if (!right.grip) {
-                    // The throw: the fastest of the last few hand speeds (as HIGGS throws), where the hand let go.
-                    glm::vec3 fastest{ 0.0f };
-                    for (const auto& v : right.recent) {
-                        if (glm::length(v) > glm::length(fastest)) {
-                            fastest = v;
-                        }
+                if (g_nade_button) {
+                    // (fix212) B's grenade: thrown as B is let go, dropped if its press was cut (ModConfig: a menu came, its place ended; the
+                    // menu's drop is above). A grip let go throws nothing here. Its copy only while no weapon is in your hands.
+                    if (g_btn_serial.load() == g_btn_seen && g_btn_cut.load()) {
+                        EndGrenade("(fix212) B's grenade dropped (its press was cut)", now);
+                    } else if (!g_btn_held.load() || g_btn_serial.load() != g_btn_seen) {
+                        throw_now(" (fix212: B let go)");
                     }
-                    {
-                        std::scoped_lock _{ g_throw_mutex };
-                        g_throw.us             = now;
-                        g_throw.stage_velocity = fastest;
-                        g_throw.stage_point    = hand_at[1];
-                        g_throw.pending        = true;
-                    }
-                    g_pending_since = now;
-                    g_rb_until    = std::max(now, g_rb_since.load() + kMinHoldUs);
-                    g_rb_down     = false;
-                    g_nade        = Nade::Idle;
-                    g_nade_active = false;
-                    g_thrown_us   = now;
-                    HandGrab::MarkBusy(false);
-                    const int n = g_throws.fetch_add(1) + 1;
-                    if (n <= 20 || n % 10 == 0) {
-                        spdlog::info("[Hands] grenade thrown at {:.1f} m/s", glm::length(fastest));
-                    }
+                } else if (!right.grip) {
+                    throw_now("");
                 }
                 break;
             }
+            // (fix212) The copy in your hand: the gesture's with its setting on; B's if no weapon was in your hands as it was taken (fists count
+            // as none), hidden for good (until thrown) once one is (the review: no copy coming and going).
+            if (g_nade_button && !HandGrab::HandsFree()) {
+                g_btn_copy_ok = false;
+            }
+            g_nade_copy = g_nade_active.load() && (g_nade_button ? g_btn_copy_ok : settings.shoulderGrenade);
             if (g_nade != Nade::Idle) {
                 HandGrab::MarkBusy(false); // the throw is not a melee swing
             }
@@ -556,6 +650,59 @@ namespace HandActions
         // there (the scanner's own grips now, ScannerGrips), and a power's LB + RB in the scanner is no scan. Logged the first times a push
         // would have counted.
         const bool scanner = GameFlow::isScannerOpen();
+        // ---- (fix212) B pressed for your power (ModConfig, "B in play: Power") ----
+        // Cast as a palm push is (LB + RB for kPowerPressUs, PressPower), with the push's own guards: in play, no grenade in hand or just
+        // thrown, not in the hand scanner, a second since the last power. With no weapon in your hands (or only fists) it is aimed along
+        // your main hand's pointing, as the push is aimed along its palm (AimOverride, and MuzzleFire leaves the launch the game's way);
+        // with a weapon drawn the game's own aim is kept, its launch still marked as the power's (PowerLaunchMoment: not the gun's).
+        // (The review) A press refused for the cooldown or a grenade (busy, not for good) is tried again each frame while B is held, for 400 ms.
+        if (const uint32_t ps = g_power_serial.load(); ps != g_power_seen || (g_power_retry && g_power_held.load() && now < g_power_retry_until)) {
+            if (ps != g_power_seen) {
+                g_power_seen        = ps;
+                g_power_retry_until = now + 400'000;
+            }
+            g_power_retry       = false;
+            const bool cooling  = now - g_power_until.load() < kPowerCooldownUs - kPowerPressUs;
+            const char* refused = !play         ? "not in play"
+                                  : scanner     ? "the hand scanner is open"
+                                  : grenade_busy ? "a grenade is in hand or just thrown"
+                                  : cooling     ? "a power was used less than a second ago"
+                                                : nullptr;
+            const bool hands_free_now = HandGrab::HandsFree();
+            const bool try_again      = refused != nullptr && (grenade_busy || cooling) && play && !scanner && g_power_held.load() &&
+                                   now < g_power_retry_until;
+            if (try_again) {
+                g_power_retry = true; // (asked again next frame; logged once it is cast or given up)
+            } else {
+                if (refused == nullptr) {
+                    g_power_until = now + kPowerPressUs;
+                    haptics::MeleePulse(false, 0.5f, 0.08f); // (the main hand, as the game sees it: your left one when left-handed)
+                    if (hands_free_now) {
+                        const glm::mat4 aim_pose = tracking::AimPose(false); // (the main hand: the game's right, your left one when left-handed)
+                        glm::vec3       along    = -glm::vec3{ aim_pose[2] };
+                        if (!Finite(along) || glm::length(along) < 1e-4f) {
+                            along = forward;
+                        }
+                        {
+                            std::scoped_lock _{ g_aim_mutex };
+                            g_push_aim       = LookAlong(along);
+                            g_push_aim_until = now + kPowerAimUs;
+                        }
+                        HandGrab::LeaveGrip(false);
+                        HandGrab::MarkBusy(false);
+                    } else {
+                        g_power_button_until = now + kPowerAimUs;
+                    }
+                    g_pushes.fetch_add(1);
+                }
+                if (g_power_btn_logs < 20) {
+                    ++g_power_btn_logs;
+                    spdlog::info("[Hands] (fix212) B's power: {}", refused != nullptr ? refused
+                                                                    : hands_free_now ? "cast, aimed along your hand (as the palm push)"
+                                                                                     : "cast, aimed as the game aims (a weapon is in your hands)");
+                }
+            }
+        }
         if (settings.pushPowers && play && !grenade_busy) {
             const float min_speed = std::clamp(settings.pushPowerSpeed, 0.8f, 4.0f);
             for (int hand = 0; hand < 2; ++hand) {
@@ -680,6 +827,30 @@ namespace HandActions
     }
 
     bool PressPower() { return NowUs() < g_power_until.load(); }
+
+    void SetButtonGrenade(bool held, bool cut, uint32_t serial)
+    {
+        // (The gamepad poll and the frame step run on the game's main thread one after the other: plain order is enough.) A press seen held
+        // is latched (g_btn_press) so a tap let go before the next frame step is still taken (and thrown at once).
+        g_btn_cut    = cut;
+        g_btn_serial = serial;
+        if (held) {
+            g_btn_press = serial;
+        }
+        g_btn_held = held;
+    }
+
+    int ButtonGrenadeAnswer(uint32_t serial) { return g_btn_answer_serial.load() == serial ? g_btn_answer.load() : -1; }
+
+    void RequestButtonPower(uint32_t serial, bool held)
+    {
+        g_power_serial = serial;
+        g_power_held   = held;
+    }
+
+    bool GrenadeCopyWanted() { return g_nade_copy.load(); }
+
+    bool PowerLaunchMoment() { return PowerAimActive() || NowUs() < g_power_button_until.load(); }
 
     bool GripsAreShoulders()
     {
@@ -811,9 +982,9 @@ namespace HandActions
         if (s.pushPowers) {
             out += fmt::format("Powers pushed: {}. ", g_pushes.load());
         }
-        if (s.shoulderGrenade) {
-            out += fmt::format("Grenades taken: {}, thrown: {}, sent along your throw: {}{}.", g_takes.load(), g_throws.load(), g_redirected.load(),
-                g_nade_active.load() ? " (one in your hand now)" : "");
+        if (s.shoulderGrenade || g_btn_takes.load() > 0) {
+            out += fmt::format("Grenades taken: {} (with B: {}), thrown: {}, sent along your throw: {}{}.", g_takes.load(), g_btn_takes.load(),
+                g_throws.load(), g_redirected.load(), g_nade_active.load() ? " (one in your hand now)" : "");
         }
         return out.empty() ? std::string{ "Off." } : out;
     }

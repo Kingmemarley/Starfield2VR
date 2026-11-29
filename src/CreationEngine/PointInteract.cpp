@@ -52,6 +52,9 @@ namespace PointInteract
         // short and thin (game units) from where the game starts it, so no prompt shows and nothing can be activated or grabbed.
         constexpr float kBlankReach  = 0.001f;
         constexpr float kBlankRadius = 0.001f;
+        // (fix209) "Target with your hand": a near cast goes on to the game's own reach only while that reach is an activation reach
+        // (2.40 in the logs; the hand scanner asks for 50 with a 1.5 radius, and its pick is left as it was).
+        constexpr float kReachOnMax = 10.0f;
 
         safetyhook::MidHook    g_pick_hook{};
         safetyhook::MidHook    g_reach_hook{};
@@ -60,6 +63,8 @@ namespace PointInteract
         std::atomic<int>       g_redirected{ 0 };
         std::atomic<int>       g_other_callers{ 0 };
         std::atomic<int>       g_blanked{ 0 };
+        std::atomic<int>       g_reached_on{ 0 };   // (fix209) casts that went on along the hand's ray to the game's own reach
+        std::atomic<int>       g_game_shaped{ 0 };  // (fix209) ...of them, the game's own cast moved to the hand (weapon out, or hand interaction off)
         std::atomic<float>     g_game_reach{ 0.0f };
         std::atomic<float>     g_game_radius{ 0.0f };
         std::atomic<bool>      g_left_hand{ false };
@@ -84,6 +89,7 @@ namespace PointInteract
         float                  g_cast_radius{ 0.0f };
         uint32_t               g_cast_steer_tag{ 0 };
         int                    g_cast_count{ 0 };
+        bool                   g_cast_reached_on{ false }; // (fix209) it went on past the hand to the game's own reach
 
         // The replacement cast, one per thread (the game may pick from several threads).
         thread_local float     t_origin[4]{};
@@ -95,6 +101,13 @@ namespace PointInteract
         thread_local float     t_radius_raw{ 0.0f };
         thread_local uint32_t  t_steer_tag{ 0 };
         thread_local bool      t_blank{ false }; // this cast finds nothing (a grenade's copy in your hand)
+        // (fix209) "Target with your hand": this cast goes on along the hand's ray to the game's own reach in front of the hand (t_behind:
+        // how far behind the hand it starts, game units), and (t_game_radius) keeps the game's own radius: the game's cast, only moved to
+        // the hand. t_scale: the height scale it was made with.
+        thread_local bool      t_reach_on{ false };
+        thread_local bool      t_game_radius{ false };
+        thread_local float     t_behind{ 0.0f };
+        thread_local float     t_scale{ 1.0f };
 
         bool FromPlayerCamera(const float* origin)
         {
@@ -111,8 +124,10 @@ namespace PointInteract
         // Function entry: the cast's origin (r8) and direction (r9).
         void OnPick(safetyhook::Context& ctx)
         {
-            t_redirected = false;
-            t_blank      = false;
+            t_redirected  = false;
+            t_blank       = false;
+            t_reach_on    = false;
+            t_game_radius = false;
             g_calls.fetch_add(1, std::memory_order_relaxed);
             if (GrenadeHand::PicksOff() && ctx.rcx != 0) {
                 // (Weapon out or not: the game's own interaction caster only, or a pick starting at the camera if it was not found.)
@@ -130,7 +145,11 @@ namespace PointInteract
                     return; // (from where and along where the game starts it)
                 }
             }
-            if (!tracking::HandInteract() || ctx.rcx == 0 || ctx.r8 == 0 || ctx.r9 == 0) {
+            // Hand interaction's cast near the hand (hands free), or (fix209) "Target with your hand": the game's own cast moved to the
+            // hand's pointing ray (a weapon out, or hand interaction off). Neither: the game's cast from your head, as it was.
+            const bool near_cast = tracking::HandInteract();
+            const bool hand_ray  = tracking::TargetWithHand();
+            if ((!near_cast && !hand_ray) || ctx.rcx == 0 || ctx.r8 == 0 || ctx.r9 == 0) {
                 return;
             }
             // Only the game's own interaction caster (its vtable), or, if that was not found, a pick
@@ -141,9 +160,11 @@ namespace PointInteract
                 g_other_callers.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            // The hand's pointing ray; aiming from afar (gravity gloves), the gloves' pointing line (the setting's).
-            const float far_reach  = g_far_reach.load(std::memory_order_relaxed);
-            const bool  left       = g_left_hand.load(std::memory_order_relaxed);
+            // The hand's pointing ray; aiming from afar (gravity gloves), the gloves' pointing line (the setting's). (fix209) The game's
+            // cast moved to the hand (no near cast this frame: a weapon out, or hand interaction off): the main hand's pointing ray, the
+            // right controller's unless left-handed (the gloves and the hand grab are not in use then, whatever they left set).
+            const float far_reach  = near_cast ? g_far_reach.load(std::memory_order_relaxed) : 0.0f;
+            const bool  left       = near_cast && g_left_hand.load(std::memory_order_relaxed);
             glm::vec3   origin{}, direction{};
             if (!(far_reach > 0.0f ? tracking::GloveRayWorld(std::clamp(GameFlow::gStore.internalSettings.gloveAimLine, 0, tracking::kGloveLines - 1), left,
                                          origin, direction)
@@ -159,9 +180,12 @@ namespace PointInteract
             uint32_t  steer_tag = 0;
             glm::vec3 steer_target{ 0.0f };
             float     steer_radius = 0.0f;
-            {
+            bool      held         = false;
+            if (near_cast) {
                 // A held cast keeps the hand's ray (where it starts along it still follows the cast's own radius).
+                // ((fix209) Only for hand interaction's casts: the gloves' held and steered casts are theirs alone.)
                 std::scoped_lock _{ g_ray_mutex };
+                held = g_hold_ray;
                 if (g_hold_ray) {
                     if (g_have_held_ray) {
                         origin    = g_held_origin;
@@ -184,12 +208,25 @@ namespace PointInteract
             float start  = -kBehindHand; // along the ray from the hand
             float length = kBehindHand + hand_reach;
             float radius = kHandRadius;
+            bool  reach_on    = false;
+            bool  game_radius = false;
             if (far_reach > 0.0f) {
                 // (A steered cast's radius is the steer's own, set with it.)
                 const float wanted = steer_tag != 0 ? steer_radius : far_radius;
                 radius = wanted > 0.0f ? std::clamp(wanted, 0.01f, 0.5f) : kHandRadius;
                 start  = std::min(hand_reach, 1.0f) + (radius > kHandRadius ? radius : 0.0f);
                 length = std::max(std::clamp(far_reach, 0.05f, 20.0f) - start, 0.1f);
+            } else if (!near_cast) {
+                // (fix209) A weapon out, or hand interaction off: the game's own cast (its reach and radius, OnReach) from just behind the
+                // hand along its pointing ray, as Fallout 4 VR and Skyrim VR pick what your controller points at.
+                reach_on    = true;
+                game_radius = true;
+            } else if (!held && tracking::HandCastReachesOn()) {
+                // (fix209) Hands free, no grip squeezed and nothing held: the near cast goes on along the hand's ray to the game's own
+                // reach in front of the hand (OnReach), with the hand's radius, so what is near the hand is still found first (the cast's
+                // first hit) and what the hand points at further off when nothing is near. A grip's grab decides from a near cast alone:
+                // with a grip squeezed this is the near cast as before, and the grab waits for one (LastCastReachedOn).
+                reach_on = true;
             }
             if (steer_tag != 0) {
                 // Steered (gravity gloves): from the hand straight at the point, a little past it.
@@ -213,6 +250,10 @@ namespace PointInteract
             t_radius       = radius * scale;
             t_radius_raw   = radius;
             t_steer_tag    = steer_tag;
+            t_reach_on     = reach_on;
+            t_game_radius  = game_radius;
+            t_behind       = std::max(-start, 0.0f) * scale;
+            t_scale        = scale;
             t_caster       = ctx.rcx;
             t_redirected   = true;
             ctx.r8         = reinterpret_cast<uintptr_t>(t_origin);
@@ -230,20 +271,47 @@ namespace PointInteract
             if (ctx.rdx != t_caster) {
                 return; // not the call we redirected (rdx holds the caster here)
             }
-            g_game_reach = ctx.xmm15.f32[0];
-            ctx.xmm15.f32[0] = t_reach;
+            const float game_reach = ctx.xmm15.f32[0];
+            g_game_reach = game_reach;
+            // (fix209) "Target with your hand": on along the hand's ray to the game's own reach in front of the hand (the sweep starts
+            // t_behind behind it). The game's own cast moved to the hand keeps whatever reach the game asked for; a near cast goes on
+            // only to an activation reach (not the hand scanner's 50 as it opens: the near cast as before then).
+            float reach      = t_reach;
+            bool  reached_on = false;
+            if (t_reach_on && !t_blank && std::isfinite(game_reach) && game_reach > 0.0f) {
+                if (t_game_radius) {
+                    reach      = t_behind + game_reach;
+                    reached_on = true;
+                } else if (game_reach <= kReachOnMax) {
+                    reach      = std::max(reach, t_behind + game_reach);
+                    reached_on = true;
+                }
+            }
+            ctx.xmm15.f32[0] = reach;
+            float radius_raw = t_radius_raw;
             if (const auto shape = *reinterpret_cast<const uintptr_t*>(t_caster + kShapeOffset)) {
                 auto& radius  = *reinterpret_cast<float*>(shape + kShapeRadiusOffset);
                 g_game_radius = radius;
-                radius        = t_radius;
+                if (t_game_radius && !t_blank) {
+                    radius_raw = radius / std::max(t_scale, 0.1f); // (the game's own radius kept: what it is before the height scale)
+                } else {
+                    radius = t_radius;
+                }
             }
             if (t_blank) {
                 t_blank = false;
                 return; // (not a cast made at the hand: the hand grab does not count it)
             }
+            if (reached_on) {
+                g_reached_on.fetch_add(1, std::memory_order_relaxed);
+                if (t_game_radius) {
+                    g_game_shaped.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
             std::scoped_lock _{ g_cast_mutex };
-            g_cast_radius    = t_radius_raw;
-            g_cast_steer_tag = t_steer_tag;
+            g_cast_radius     = radius_raw;
+            g_cast_steer_tag  = t_steer_tag;
+            g_cast_reached_on = reached_on;
             ++g_cast_count;
         }
     }
@@ -299,6 +367,12 @@ namespace PointInteract
         }
     }
 
+    bool LastCastReachedOn()
+    {
+        std::scoped_lock _{ g_cast_mutex };
+        return g_cast_reached_on;
+    }
+
     void SetSteer(bool on, const glm::vec3& target, uint32_t tag, float radius)
     {
         std::scoped_lock _{ g_ray_mutex };
@@ -335,10 +409,18 @@ namespace PointInteract
         const int calls      = g_calls.exchange(0);
         const int others     = g_other_callers.exchange(0);
         const int blanked    = g_blanked.exchange(0);
+        const int reached_on = g_reached_on.exchange(0);
+        const int game_shape = g_game_shaped.exchange(0);
         if (redirected > 0 || others > 0) {
             spdlog::info("[Point] last 10 s: {} of {} interaction picks made at your hand ({} from other casters left alone); "
                          "the game's own reach {:.2f}, radius {:.2f}",
                 redirected, calls, others, g_game_reach.load(), g_game_radius.load());
+        }
+        if (reached_on > 0) {
+            spdlog::info("[Point] (fix209) last 10 s: Target with your hand: {} picks went on along your hand's pointing ray to the game's own "
+                         "reach ({} of them the game's own cast from your hand: a weapon out or hand interaction off; the rest a near cast that "
+                         "goes on, with no grip squeezed)",
+                reached_on, game_shape);
         }
         if (blanked > 0) {
             spdlog::info("[Point] last 10 s: {} interaction picks found nothing on purpose (a grenade's copy in your hand: nothing to take)", blanked);

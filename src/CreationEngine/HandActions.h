@@ -39,6 +39,20 @@ namespace HandActions
     bool OwnsGrenadeButton();
     // press the power buttons (LB + RB together).
     bool PressPower();
+    // (fix212) B's grenade and power (from ModConfig, the gamepad poll; acted on here on the main thread, a frame later):
+    // B held for a grenade now (`held`), its press ended without a throw (`cut`: a menu came...), and the press's number (`serial`).
+    void SetButtonGrenade(bool held, bool cut, uint32_t serial);
+    // That press's answer: 1 taken (the grenade is readied in your hand, its RB this file's: PressGrenade), 0 refused (ModConfig sends RB
+    // itself, as fix209), -1 not answered yet.
+    int ButtonGrenadeAnswer(uint32_t serial);
+    // B pressed for your power (a new number each press): with no weapon in your hands it is cast as a palm push is, aimed along your
+    // hand; with one drawn, LB + RB the same way, aimed as the game aims.
+    void RequestButtonPower(uint32_t serial, bool held); // (`held`: B still held for it: a press refused for the cooldown is tried again for 400 ms)
+    // (fix212) The grenade's copy is wanted in your hand now (GrenadeHand): the shoulder gesture's (taken or readied, with its setting on),
+    // or B's while no weapon is in your hands.
+    bool GrenadeCopyWanted();
+    // (fix212) A projectile the player launches now is a power's (the palm push's or B's): MuzzleFire leaves it the game's way, not the gun's.
+    bool PowerLaunchMoment();
     // (fix173) the grips are LB and RB now (the hand scanner drawn this moment with no menu over it and no LB sent into it yet, or the star map
     // shown; setting ScannerGrips, not in the alternative layout): a fresh squeeze taps its button (ModConfig);
     // (fix175: and build mode, with no menu over it)

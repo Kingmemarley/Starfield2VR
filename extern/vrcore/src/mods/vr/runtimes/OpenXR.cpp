@@ -1222,15 +1222,15 @@ void OpenXR::report_headset(const char* why) {
 
     if (any_controller && menu_count == 0 && menu == "none") {
         spdlog::warn("[Headset] (fix205) the controller's menu button doesn't reach the game here (e.g. SteamVR keeps it for its dashboard): use the "
-                     "right controller at your right temple + the right stick click for the Data menu (or bind a button to the SystemButton action "
-                     "in the runtime's controller bindings)");
+                     "shift for the Data menu ((fix208) hold X and Y together, on Index the left A and B, and press the right A) (or bind a "
+                     "button to the SystemButton action in the runtime's controller bindings)");
     } else if (any_controller && this->runtime_name.starts_with("SteamVR/OpenXR")) {
         // (fix205, the review) SteamVR says the menu button is bound, but keeps Touch's left menu button and Index's system button for its
         // own dashboard: the game gets nothing from them either.
         for (const auto& profile : profiles) {
             if (profile == "/interaction_profiles/oculus/touch_controller" || profile == "/interaction_profiles/valve/index_controller") {
-                spdlog::warn("[Headset] (fix205) SteamVR keeps {} for its dashboard: use the right controller at your right temple + the right "
-                             "stick press for the Data menu",
+                spdlog::warn("[Headset] (fix205) SteamVR keeps {} for its dashboard: use the shift for the Data menu ((fix208) hold X and "
+                             "Y together (on Index the left A and B) and press the right A)",
                     profile == "/interaction_profiles/oculus/touch_controller" ? "the Touch left menu button" : "the Index system button");
                 break;
             }
